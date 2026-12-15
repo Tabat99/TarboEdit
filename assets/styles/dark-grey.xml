@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<style-scheme id="tarbo-dark-grey" name="Dark Grey" version="1.0">
+  <description>Neutral charcoal with coloured syntax</description>
+  <style name="text" foreground="#e4e4e4" background="#171717"/>
+  <style name="selection" foreground="#ffffff" background="#364c66"/>
+  <style name="selection-unfocused" foreground="#e4e4e4" background="#242424"/>
+  <style name="cursor" foreground="#ffffff"/>
+  <style name="secondary-cursor" foreground="#e4e4e4"/>
+  <style name="current-line" background="#242424"/>
+  <style name="line-numbers" foreground="#969696" background="#1a1a1a"/>
+  <style name="current-line-number" foreground="#ffffff" background="#242424"/>
+  <style name="right-margin" foreground="#969696" background="#171717"/>
+  <style name="draw-spaces" foreground="#969696"/>
+  <style name="background-pattern" background="#242424"/>
+  <style name="bracket-match" foreground="#ffffff" background="#364c66"/>
+  <style name="bracket-mismatch" foreground="#ffffff" background="#364c66" bold="true"/>
+  <style name="search-match" foreground="#ffffff" background="#364c66"/>
+  <style name="def:comment" foreground="#a6a6a6" italic="true"/>
+  <style name="def:string" foreground="#b6d89d"/>
+  <style name="def:constant" foreground="#e5bc88"/>
+  <style name="def:number" foreground="#e5bc88"/>
+  <style name="def:keyword" foreground="#a7c7ff" bold="true"/>
+  <style name="def:statement" foreground="#a7c7ff"/>
+  <style name="def:builtin" foreground="#a7c7ff"/>
+  <style name="def:type" foreground="#cfb4ef"/>
+  <style name="def:preprocessor" foreground="#cfb4ef"/>
+  <style name="def:special-char" foreground="#cfb4ef"/>
+  <style name="def:function" foreground="#e4e4e4"/>
+  <style name="def:heading" foreground="#a7c7ff" bold="true"/>
+  <style name="def:note" foreground="#a7c7ff"/>
+  <style name="def:error" foreground="#ffffff" background="#364c66" bold="true"/>
+  <style name="def:warning" foreground="#ffffff" background="#364c66"/>
+</style-scheme>

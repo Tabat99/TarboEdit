@@ -34,6 +34,26 @@ static void command_error(GtkWindow *parent, const char *title, const char *deta
     gtk_widget_destroy(dialog);
 }
 
+/* Dismiss a launch failure on the next key press. */
+static gboolean dismiss_launch_error(GtkWidget *dialog, GdkEventKey *event, gpointer data)
+{
+    (void)event;
+    (void)data;
+    gtk_dialog_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
+    return GDK_EVENT_STOP;
+}
+
+/* Wait for acknowledgment before returning from a failed command launch. */
+static void command_launch_error(GtkWindow *parent, const char *detail)
+{
+    GtkWidget *dialog = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Could not start shell commands");
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s\n\nPress any key to return to the editor.", detail);
+    g_signal_connect(dialog, "key-press-event", G_CALLBACK(dismiss_launch_error), NULL);
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+}
+
 /* Read a bounded INI command set and verify that it has a usable platform group. */
 static GKeyFile *read_command_set(GFile *file, GError **error)
 {
@@ -164,7 +184,8 @@ void shell_commands_configure(GtkWindow *parent, const char *config_dir, const c
     gtk_window_set_default_size(GTK_WINDOW(dialog), 650, 380);
     GtkBox *content = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
     GtkWidget *notice = gtk_label_new("Runs through " SHELL_LABEL
-        "\nF5–F9 run the assigned commands with your permissions. Import only fills the editor.");
+        "\nF5–F9 run commands in the active file’s folder. Import only fills the editor."
+        "\nUse %f% for the filename, %p% for its folder, or %s% for the full path.");
     gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
     gtk_label_set_xalign(GTK_LABEL(notice), 0);
     gtk_box_pack_start(content, notice, FALSE, FALSE, 8);
@@ -337,20 +358,65 @@ static void command_output_ready(GObject *stream, GAsyncResult *result, gpointer
                                     run->reader, command_output_ready, run);
 }
 
+#ifndef G_OS_WIN32
+/* Translate placeholders to Bash variables without injecting path text into the script. */
+static char *bash_command_text(const char *command)
+{
+    GString *script = g_string_new(NULL);
+    for (const char *p = command; *p; ++p) {
+        const char *replacement = NULL;
+        if (g_str_has_prefix(p, "%f%"))
+            replacement = "${TARBOEDIT_FILENAME}";
+        else if (g_str_has_prefix(p, "%p%"))
+            replacement = "${TARBOEDIT_DIR}";
+        else if (g_str_has_prefix(p, "%s%"))
+            replacement = "${TARBOEDIT_FILE}";
+        if (replacement) {
+            g_string_append(script, replacement);
+            p += 2;
+        } else {
+            g_string_append_c(script, *p);
+        }
+    }
+    return g_string_free(script, FALSE);
+}
+#endif
+
 /* Spawn the platform shell without interpolating document paths into user commands. */
 static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *command, GError **error)
 {
     g_autoptr(GFile) directory = file ? g_file_get_parent(file) : NULL;
     g_autofree char *cwd = directory ? g_file_get_path(directory) : NULL;
     g_autofree char *path = file ? g_file_get_path(file) : NULL;
-    if (!cwd)
-        cwd = g_strdup(g_get_home_dir());
+    if (!path || !cwd) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "Open or save a local file before running this command.");
+        return NULL;
+    }
+#ifdef G_OS_WIN32
+    /* cmd.exe cannot use a UNC path as its working directory. */
+    if (g_str_has_prefix(cwd, "\\\\") || g_str_has_prefix(cwd, "//")) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                            "Command Prompt requires a local or mapped-drive folder.");
+        return NULL;
+    }
+#endif
+    if (!g_file_test(cwd, G_FILE_TEST_IS_DIR)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
+                    "The active file's folder is unavailable: %s", cwd);
+        return NULL;
+    }
+    g_autofree char *filename = g_path_get_basename(path);
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE);
     g_subprocess_launcher_set_cwd(launcher, cwd);
-    g_subprocess_launcher_setenv(launcher, "TARBOEDIT_FILE", path ? path : "", TRUE);
+    g_subprocess_launcher_setenv(launcher, "TARBOEDIT_FILENAME", filename, TRUE);
+    g_subprocess_launcher_setenv(launcher, "TARBOEDIT_FILE", path, TRUE);
     g_subprocess_launcher_setenv(launcher, "TARBOEDIT_DIR", cwd, TRUE);
 #ifdef G_OS_WIN32
+    g_subprocess_launcher_setenv(launcher, "f", filename, TRUE);
+    g_subprocess_launcher_setenv(launcher, "p", cwd, TRUE);
+    g_subprocess_launcher_setenv(launcher, "s", path, TRUE);
     /* cmd executes a batch file so variables and control flow span the whole assignment. */
     run->directory = g_dir_make_tmp("tarboedit-cmd-XXXXXX", error);
     if (!run->directory)
@@ -374,7 +440,8 @@ static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *comm
                                        "%TARBOEDIT_COMMAND_SCRIPT%", NULL);
 #else
     (void)run;
-    return g_subprocess_launcher_spawn(launcher, error, "bash", "-c", command, NULL);
+    g_autofree char *script = bash_command_text(command);
+    return g_subprocess_launcher_spawn(launcher, error, "bash", "-c", script, NULL);
 #endif
 }
 
@@ -401,7 +468,7 @@ void shell_commands_run(GtkWindow *parent, const char *config_dir, GFile *file, 
     g_weak_ref_init(&run->dialog, NULL);
     run->process = spawn_command(run, file, command, &error);
     if (!run->process) {
-        command_error(parent, "Could not start the shell", error->message);
+        command_launch_error(parent, error->message);
         command_run_free(run);
         return;
     }

@@ -6,5 +6,9 @@
     <file compressed="true">License.txt</file>
     <file alias="mode7-smooth.ttf" compressed="true">assets/mode7-smooth.ttf</file>
     <file alias="tarboedit.svg">packaging/tarboedit.svg</file>
+    <file alias="styles/dark-grey.xml" compressed="true">assets/styles/dark-grey.xml</file>
+    <file alias="styles/black-white.xml" compressed="true">assets/styles/black-white.xml</file>
+    <file alias="styles/green-mono.xml" compressed="true">assets/styles/green-mono.xml</file>
+    <file alias="styles/amber-mono.xml" compressed="true">assets/styles/amber-mono.xml</file>
   </gresource>
 </gresources>

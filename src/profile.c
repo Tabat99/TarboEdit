@@ -5,6 +5,7 @@
  */
 
 #include "profile.h"
+#include "udl-import.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -118,6 +119,25 @@ static void append_range(GString *xml, GString *contexts, const char *id, const 
     g_string_append_printf(contexts, "        <context ref=\"%s\"/>\n", id);
 }
 
+/* Include comment-only rules inside the applicable syntax context. */
+static void append_comment(GString *xml, GString *refs, const char *id, const char *start,
+                           const char *end, const GString *rules)
+{
+    if (!*start || (end && !*end))
+        return;
+    if (!rules->len) {
+        append_range(xml, refs, id, "comment", start, end, end == NULL);
+        return;
+    }
+    g_string_append_printf(xml, "    <context id=\"%s\" style-ref=\"comment\" class=\"comment\"%s>\n",
+                           id, end ? "" : " end-at-line-end=\"true\"");
+    append_regex(xml, "start", start);
+    if (end)
+        append_regex(xml, "end", end);
+    g_string_append_printf(xml, "      <include>\n%s      </include>\n    </context>\n", rules->str);
+    g_string_append_printf(refs, "        <context ref=\"%s\"/>\n", id);
+}
+
 /* Build the legacy keyword context from the profile's keyword list. */
 static void append_keywords(GString *xml, GString *contexts, const char *keywords)
 {
@@ -183,19 +203,22 @@ static void append_match(GString *xml, GString *refs, const char *regex)
     g_string_append(refs, "        <context ref=\"numbers\"/>\n");
 }
 
+/* Build the escaped literal marker pattern for language XML. */
+static char *delimiter_pattern(const char *marker, gboolean whole_words)
+{
+    g_autofree char *regex = g_regex_escape_string(marker, -1);
+    g_autofree char *escaped = g_markup_escape_text(regex, -1);
+    if (!whole_words)
+        return g_steal_pointer(&escaped);
+    return g_strdup_printf("(?&lt;![\\p{L}\\p{N}_])%s(?![\\p{L}\\p{N}_])", escaped);
+}
+
 /* Emit a literal delimiter with optional word boundaries. */
 static void append_delimiter_marker(GString *xml, const char *element, const char *marker,
                                     gboolean whole_words)
 {
-    if (!whole_words) {
-        append_regex(xml, element, marker);
-        return;
-    }
-
-    g_autofree char *regex = g_regex_escape_string(marker, -1);
-    g_autofree char *escaped = g_markup_escape_text(regex, -1);
-    g_string_append_printf(xml, "      <%s>(?&lt;![\\p{L}\\p{N}_])%s(?![\\p{L}\\p{N}_])</%s>\n",
-                           element, escaped, element);
+    g_autofree char *pattern = delimiter_pattern(marker, whole_words);
+    g_string_append_printf(xml, "      <%s>%s</%s>\n", element, pattern, element);
 }
 
 /* Translate a delimiter rule and its nesting options into language contexts. */
@@ -212,9 +235,12 @@ static void append_delimiter(GKeyFile *profile, const char *section, const char 
     gboolean whole_words = g_key_file_get_boolean(profile, section, "WholeWords", NULL);
     gboolean markers_only = g_key_file_get_boolean(profile, section, "MarkersOnly", NULL);
     gboolean single_line = g_key_file_get_boolean(profile, section, "SingleLine", NULL);
+    gboolean in_comment = g_key_file_get_boolean(profile, section, "InComment", NULL);
     g_string_append_printf(xml, "    <context id=\"delimiter-%s\" class=\"section delimiter-%s\"", id, id);
     if (!markers_only)
         g_string_append_printf(xml, " style-ref=\"delimiter-%s\"", id);
+    if (in_comment)
+        g_string_append(xml, " extend-parent=\"false\"");
     g_string_append(xml, single_line ? " end-at-line-end=\"true\">\n" : ">\n");
     append_delimiter_marker(xml, "start", start, whole_words);
     append_delimiter_marker(xml, "end", end, whole_words);
@@ -235,7 +261,14 @@ static void append_delimiter(GKeyFile *profile, const char *section, const char 
         g_autofree char *escaped = g_markup_escape_text(literal, -1);
         g_string_append_printf(nested, "        <context><match>%s.</match></context>\n", escaped);
     }
-    if (g_key_file_get_boolean(profile, section, "Comments", NULL))
+    g_autofree char *middle = section_value(profile, section, "Middle");
+    if (foldable && *middle) {
+        g_autofree char *pattern = delimiter_pattern(middle, whole_words);
+        g_autofree char *style = markers_only ? g_strdup_printf(" style-ref=\"delimiter-%s\"", id) : g_strdup("");
+        g_string_append_printf(nested, "        <context class=\"tarbo-fold-middle tarbo-fold-rule-%s\"%s "
+                               "extend-parent=\"false\"><match>%s</match></context>\n", id, style, pattern);
+    }
+    if (!in_comment && g_key_file_get_boolean(profile, section, "Comments", NULL))
         g_string_append(nested, remarks->str);
     if (g_key_file_get_boolean(profile, section, "Delimiters", NULL))
         g_string_append(nested, ranges->str);
@@ -326,6 +359,12 @@ static GString *language_xml(GKeyFile *profile, const char *id)
         g_autofree char *end_length = g_strdup_printf("%ld", g_utf8_strlen(end, -1));
         append_property(xml, start_key, start_length);
         append_property(xml, end_key, end_length);
+        g_autofree char *middle = section_value(profile, sections[i], "Middle");
+        if (*middle) {
+            g_autofree char *key = g_strconcat("tarbo-fold-middle-", id, NULL);
+            g_autofree char *length = g_strdup_printf("%ld", g_utf8_strlen(middle, -1));
+            append_property(xml, key, length);
+        }
         has_folding = TRUE;
     }
     if (has_folding)
@@ -345,8 +384,17 @@ static GString *language_xml(GKeyFile *profile, const char *id)
     g_autoptr(GString) strings = g_string_new(NULL);
     g_autoptr(GString) tokens = g_string_new(NULL);
     g_autoptr(GString) ranges = g_string_new(NULL);
-    if (*block_end)
-        append_range(xml, remarks, "block-comment", "comment", block_start, block_end, FALSE);
+    g_autoptr(GString) comment_ranges = g_string_new(NULL);
+    for (guint i = 0; sections[i]; ++i) {
+        const char *id = rule_id(sections[i], DELIMITER_RULE);
+        if (!id || !g_key_file_get_boolean(profile, sections[i], "InComment", NULL))
+            continue;
+        g_autofree char *start = section_value(profile, sections[i], "Start");
+        g_autofree char *end = section_value(profile, sections[i], "End");
+        if (*start && *end)
+            g_string_append_printf(comment_ranges, "        <context ref=\"delimiter-%s\"/>\n", id);
+    }
+    append_comment(xml, remarks, "block-comment", block_start, block_end, comment_ranges);
     append_range(xml, remarks, "line-comment", "comment", line, NULL, TRUE);
     append_range(xml, strings, "first-string", "string", quote, quote, TRUE);
     if (!g_str_equal(quote, other_quote))
@@ -362,7 +410,7 @@ static GString *language_xml(GKeyFile *profile, const char *id)
         }
 
         const char *delimiter_id = rule_id(sections[i], DELIMITER_RULE);
-        if (delimiter_id) {
+        if (delimiter_id && !g_key_file_get_boolean(profile, sections[i], "InComment", NULL)) {
             g_autofree char *start = section_value(profile, sections[i], "Start");
             g_autofree char *end = section_value(profile, sections[i], "End");
             if (*start && *end)
@@ -408,7 +456,7 @@ static GString *scheme_xml(GKeyFile *profile, const char *id, gboolean dark)
     g_autofree char *escaped = g_markup_escape_text(name, -1);
     GString *xml = g_string_new("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     g_string_append_printf(xml, "<style-scheme id=\"%s-%s\" name=\"%s\" version=\"1.0\" parent-scheme=\"%s\">\n",
-                           id, dark ? "dark" : "light", escaped, dark ? "oblivion" : "classic");
+                           id, dark ? "dark" : "light", escaped, dark ? "tarbo-dark-grey" : "classic");
     for (guint i = 0; i < G_N_ELEMENTS(styles); ++i) {
         g_autofree char *value = g_key_file_get_string(profile, "Colours", styles[i].id, NULL);
         GdkRGBA colour;
@@ -594,10 +642,10 @@ static void profile_error(GtkWindow *parent, const char *title, const char *deta
     gtk_widget_destroy(error);
 }
 
-/* Ask for a native profile file to import. */
+/* Ask for a native profile or Notepad++ UDL export to import. */
 static char *choose_profile_file(GtkWindow *parent)
 {
-    GtkWidget *dialog = gtk_file_chooser_dialog_new("Load TarboEdit Profile", parent,
+    GtkWidget *dialog = gtk_file_chooser_dialog_new("Load Language Profile", parent,
         GTK_FILE_CHOOSER_ACTION_OPEN, "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
@@ -606,6 +654,16 @@ static char *choose_profile_file(GtkWindow *parent)
     gtk_file_filter_set_name(filter, "TarboEdit profiles (*.ini)");
     gtk_file_filter_add_pattern(filter, "*.ini");
     gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
+    GtkFileFilter *udl = gtk_file_filter_new();
+    gtk_file_filter_set_name(udl, "Notepad++ UDL exports (*.xml)");
+    gtk_file_filter_add_pattern(udl, "*.[xX][mM][lL]");
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), udl);
+    GtkFileFilter *both = gtk_file_filter_new();
+    gtk_file_filter_set_name(both, "Language profiles (*.ini, *.xml)");
+    gtk_file_filter_add_pattern(both, "*.ini");
+    gtk_file_filter_add_pattern(both, "*.[xX][mM][lL]");
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), both);
+    gtk_file_chooser_set_filter(GTK_FILE_CHOOSER(dialog), both);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
 
     char *path = NULL;
@@ -703,13 +761,14 @@ static const struct {
     {"Strings", "Highlight strings inside", DELIMITER_RULE},
     {"Delimiters", "Allow nested delimiter rules", DELIMITER_RULE},
     {"Foldable", "Foldable", DELIMITER_RULE},
+    {"InComment", "Match only inside block comments", DELIMITER_RULE},
     {"bold", "Bold", ANY_RULE},
     {"italic", "Italic", ANY_RULE},
     {"underline", "Underline", ANY_RULE},
 };
 
-static const char *const rule_fields[] = {"Name", "Tokens", "Start", "End", "Escape"};
-static const char *const rule_labels[] = {"_Name", "_Keywords", "_Start", "_End", "Es_cape"};
+static const char *const rule_fields[] = {"Name", "Tokens", "Start", "End", "Escape", "Middle"};
+static const char *const rule_labels[] = {"_Name", "_Keywords", "_Start", "_End", "Es_cape", "_Middle fold marker"};
 
 typedef struct {
     GtkEntry *entries[G_N_ELEMENTS(rule_fields)];
@@ -870,7 +929,7 @@ static gboolean save_rules(GtkWindow *dialog, GKeyFile *profile, RulesPage *page
             g_autofree char *text = g_strdup(gtk_entry_get_text(rule->entries[i]));
             if (i < 2)
                 g_strstrip(text);
-            if (!valid_xml_text(text) || (i != 4 && !*text)) {
+            if (!valid_xml_text(text) || (i < 4 && !*text)) {
                 gtk_widget_grab_focus(GTK_WIDGET(rule->entries[i]));
                 profile_error(dialog, "Incomplete highlighting rule",
                     "Enter a name and keyword list or both delimiters. Remove any control characters.");
@@ -972,7 +1031,11 @@ gboolean profile_edit(GtkWindow *parent, const char *config_dir)
     g_autofree char *path = save_copy ? g_build_filename(directory, filename, NULL) : g_strdup(selected);
     g_autoptr(GKeyFile) profile = g_key_file_new();
     g_autoptr(GError) error = NULL;
-    if (!is_new && !load_profile(profile, selected, &error)) {
+    g_autofree char *lower_path = loaded ? g_ascii_strdown(selected, -1) : NULL;
+    gboolean imported = lower_path && g_str_has_suffix(lower_path, ".xml");
+    g_autofree char *warnings = NULL;
+    if (!is_new && !(imported ? udl_import(profile, selected, &warnings, &error) :
+                               load_profile(profile, selected, &error))) {
         profile_error(parent, "Could not open profile", error->message);
         return FALSE;
     }
@@ -982,6 +1045,15 @@ gboolean profile_edit(GtkWindow *parent, const char *config_dir)
         loaded ? "_Save Copy" : "_Save", GTK_RESPONSE_ACCEPT, NULL);
     style_profile_dialog(dialog);
     gtk_window_set_default_size(GTK_WINDOW(dialog), 610, 590);
+    if (warnings) {
+        GtkWidget *notice = gtk_label_new(warnings);
+        gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(notice), 72);
+        gtk_label_set_xalign(GTK_LABEL(notice), 0);
+        gtk_widget_set_margin_start(notice, 12);
+        gtk_widget_set_margin_end(notice, 12);
+        gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), notice, FALSE, FALSE, 8);
+    }
     GtkNotebook *tabs = GTK_NOTEBOOK(gtk_notebook_new());
     gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), GTK_WIDGET(tabs), TRUE, TRUE, 0);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);

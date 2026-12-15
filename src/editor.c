@@ -18,12 +18,15 @@
 
 #include "about.h"
 #include "folding.h"
+#include "hover-menu.h"
 #include "line-ops.h"
 #include "language-picker.h"
 #include "search.h"
 #include "profile.h"
 #include "shell-commands.h"
 #include "textfile.h"
+
+#define TARBOEDIT_WINDOW_TITLE TARBOEDIT_NAME " " TARBOEDIT_VERSION
 
 typedef struct {
     GtkApplication *application;
@@ -68,6 +71,7 @@ typedef struct {
     GtkInfoBar *file_notice;
     GtkLabel *file_notice_text;
     GtkSourceView *view;
+    GtkCssProvider *scheme_css;
     GtkSourceBuffer *buffer;
     GFile *file;
     GFileMonitor *monitor;
@@ -77,6 +81,7 @@ typedef struct {
     char *etag;
     char *language;
     TextEncoding encoding;
+    TextEncoding disk_encoding;
     guint line_ending_update;
     const char *line_ending;
 } Document;
@@ -323,6 +328,30 @@ static void save_preferences(Editor *editor)
         show_error(editor, "Could not save preferences", error->message);
 }
 
+/* Use the document background in the right gutter and scroll area. */
+static void apply_scheme_edges(Document *doc, GtkSourceStyleScheme *scheme)
+{
+    GtkSourceStyle *style = scheme ? gtk_source_style_scheme_get_style(scheme, "text") : NULL;
+    g_autofree char *background = NULL;
+    gboolean background_set = FALSE;
+    if (style)
+        g_object_get(style, "background", &background, "background-set", &background_set, NULL);
+    GdkRGBA colour;
+    if ((!background_set || !background || !gdk_rgba_parse(&colour, background)) &&
+        !gtk_style_context_lookup_color(gtk_widget_get_style_context(GTK_WIDGET(doc->view)),
+                                        "theme_base_color", &colour)) {
+        gtk_css_provider_load_from_data(doc->scheme_css, "", -1, NULL);
+        return;
+    }
+
+    g_autofree char *value = gdk_rgba_to_string(&colour);
+    g_autofree char *css = g_strdup_printf(
+        "textview.tarbo-document border.right, scrolledwindow.tarbo-document-scroll,"
+        "scrollbar, scrollbar trough {"
+        "background-image: none; background-color: %s; border-color: %s; }", value, value);
+    gtk_css_provider_load_from_data(doc->scheme_css, css, -1, NULL);
+}
+
 /*
  * Resolve the explicit, language-specific, or appearance-default syntax
  * palette.
@@ -343,9 +372,12 @@ static void apply_scheme(Document *doc)
             scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, profile_scheme);
         }
         if (!scheme)
-            scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, dark ? "oblivion" : "classic");
+            scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, dark ? "tarbo-dark-grey" : "classic");
     }
+    if (!scheme)
+        scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, "oblivion");
     gtk_source_buffer_set_style_scheme(doc->buffer, scheme);
+    apply_scheme_edges(doc, scheme);
 }
 
 /*
@@ -451,6 +483,13 @@ static void document_text_changed(GtkTextBuffer *buffer, gpointer data)
     schedule_session_checkpoint(doc->editor);
 }
 
+/* Include pending output encoding changes when checking for unsaved work. */
+static gboolean document_modified(Document *doc)
+{
+    return doc->encoding != doc->disk_encoding ||
+           gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(doc->buffer));
+}
+
 /*
  * Synchronise the tab title, modified marker, tooltip, and active document
  * controls.
@@ -458,12 +497,11 @@ static void document_text_changed(GtkTextBuffer *buffer, gpointer data)
 static void refresh_document(Document *doc)
 {
     Editor *editor = doc->editor;
-    GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
     g_autofree char *name = doc->file ? g_file_get_basename(doc->file) : g_strdup("Untitled");
     g_autofree char *display = g_filename_display_name(name);
     GtkSourceLanguage *language = gtk_source_buffer_get_language(doc->buffer);
     const char *language_name = language ? gtk_source_language_get_name(language) : NULL;
-    const char *modified = gtk_text_buffer_get_modified(buffer) ? " •" : "";
+    const char *modified = document_modified(doc) ? " •" : "";
     g_autofree char *title = language_name ? g_strdup_printf("%s (%s)%s", display, language_name, modified)
                                           : g_strdup_printf("%s%s", display, modified);
     gtk_label_set_text(GTK_LABEL(doc->label), title);
@@ -593,6 +631,7 @@ static gboolean save_document_to(Document *doc, gboolean save_as, gboolean copy)
             g_set_object(&doc->file, target);
             g_free(doc->etag);
             doc->etag = etag;
+            doc->disk_encoding = doc->encoding;
             watch_document_file(doc);
             apply_language(doc);
             gtk_text_buffer_set_modified(buffer, FALSE);
@@ -621,7 +660,7 @@ static gboolean save_document(Document *doc, gboolean save_as)
  */
 static gboolean confirm_close(Document *doc)
 {
-    if (!gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(doc->buffer)))
+    if (!document_modified(doc))
         return TRUE;
     select_document(doc);
     g_autofree char *name = doc->file ? g_file_get_parse_name(doc->file) : g_strdup("Untitled");
@@ -671,17 +710,66 @@ static gboolean file_drag_drop(GtkWidget *widget, GdkDragContext *context, gint 
 
 static Document *new_document(Editor *editor);
 
-/* Close an approved tab and ensure the window always has a document. */
-static void close_document(Document *doc)
+/* Remove a tab after its close has been approved. */
+static void remove_document(Document *doc)
 {
     Editor *editor = doc->editor;
-    if (!confirm_close(doc))
-        return;
     remember_closed_tab(doc);
     gtk_widget_destroy(doc->page);
     schedule_session_checkpoint(editor);
     if (!gtk_notebook_get_n_pages(editor->notebook))
         new_document(editor);
+}
+
+/* Ask about unsaved edits before removing one tab. */
+static void close_document(Document *doc)
+{
+    if (confirm_close(doc))
+        remove_document(doc);
+}
+
+/* Confirm the selected tabs before removing any of them. */
+static void close_tab_group(Editor *editor, const char *command)
+{
+    int current = gtk_notebook_get_current_page(editor->notebook);
+    int count = gtk_notebook_get_n_pages(editor->notebook);
+    if (current < 0)
+        return;
+
+    g_autoptr(GtkWidget) active = g_object_ref(gtk_notebook_get_nth_page(editor->notebook, current));
+    g_autoptr(GPtrArray) pages = g_ptr_array_new_with_free_func(g_object_unref);
+    gboolean left = g_str_equal(command, "close-left");
+    gboolean right = g_str_equal(command, "close-right");
+    gboolean others = g_str_equal(command, "close-others");
+    for (int i = 0; i < count; ++i) {
+        if ((left && i >= current) || (right && i <= current) || (others && i == current))
+            continue;
+        g_ptr_array_add(pages, g_object_ref(gtk_notebook_get_nth_page(editor->notebook, i)));
+    }
+
+    for (guint i = 0; i < pages->len; ++i) {
+        GtkWidget *page = g_ptr_array_index(pages, i);
+        int index = gtk_notebook_page_num(editor->notebook, page);
+        if (index >= 0 && !confirm_close(document_at(editor, index)))
+            return;
+        if (!editor->window)
+            return;
+    }
+
+    /* Close the original active tab last so Reopen Closed Tab can restore it. */
+    for (guint i = 0; i < pages->len; ++i) {
+        GtkWidget *page = g_ptr_array_index(pages, i);
+        int index = gtk_notebook_page_num(editor->notebook, page);
+        if (index >= 0 && page != active)
+            remove_document(document_at(editor, index));
+    }
+    int index = gtk_notebook_page_num(editor->notebook, active);
+    if (index >= 0) {
+        if (!left && !right && !others)
+            remove_document(document_at(editor, index));
+        else
+            gtk_notebook_set_current_page(editor->notebook, index);
+    }
 }
 
 /* Route the tab's close button to the normal close workflow. */
@@ -718,6 +806,7 @@ static void document_free(gpointer data)
 {
     Document *doc = data;
     document_page_destroyed(NULL, doc);
+    g_clear_object(&doc->scheme_css);
     g_clear_object(&doc->file);
     g_free(doc->etag);
     g_free(doc->language);
@@ -769,6 +858,14 @@ static Document *new_document(Editor *editor)
     g_signal_connect(view, "drag-drop", G_CALLBACK(file_drag_drop), editor);
     g_signal_connect(view, "drag-data-received", G_CALLBACK(drag_received), editor);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    gtk_style_context_add_class(gtk_widget_get_style_context(scroll), "tarbo-document-scroll");
+    doc->scheme_css = gtk_css_provider_new();
+    GtkWidget *edge_widgets[] = {view, scroll,
+        gtk_scrolled_window_get_vscrollbar(GTK_SCROLLED_WINDOW(scroll)),
+        gtk_scrolled_window_get_hscrollbar(GTK_SCROLLED_WINDOW(scroll))};
+    for (guint i = 0; i < G_N_ELEMENTS(edge_widgets); ++i)
+        gtk_style_context_add_provider(gtk_widget_get_style_context(edge_widgets[i]),
+            GTK_STYLE_PROVIDER(doc->scheme_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     gtk_container_add(GTK_CONTAINER(scroll), view);
     gtk_box_pack_start(GTK_BOX(doc->page), scroll, TRUE, TRUE, 0);
 
@@ -812,7 +909,7 @@ static gboolean is_pristine_blank(Document *doc)
     if (!doc || doc->file)
         return FALSE;
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
-    return !gtk_text_buffer_get_modified(buffer) && gtk_text_buffer_get_char_count(buffer) == 0 &&
+    return !document_modified(doc) && gtk_text_buffer_get_char_count(buffer) == 0 &&
         !gtk_source_buffer_can_redo(doc->buffer) && !gtk_source_buffer_can_undo(doc->buffer);
 }
 
@@ -822,7 +919,7 @@ static gboolean is_pristine_blank(Document *doc)
  * Read a regular file under the byte budget, decode its text, and return its
  * optional ETag.
  */
-static char *read_file_text(GFile *file, gsize limit, TextEncoding *encoding,
+static char *read_file_text(GFile *file, gsize limit, TextEncoding requested, TextEncoding *encoding,
                             char **etag, GCancellable *cancel, GError **error)
 {
     const char *attributes = G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE;
@@ -864,7 +961,7 @@ static char *read_file_text(GFile *file, gsize limit, TextEncoding *encoding,
     if (count < 0)
         return NULL;
     text = textfile_decode(bytes->len ? (const char *)bytes->data : "",
-                                            bytes->len, encoding, error);
+                                            bytes->len, requested, encoding, error);
     if (!text)
         return NULL;
     if (strlen(text) > limit)
@@ -881,6 +978,7 @@ too_large:
 
 typedef struct {
     gsize limit;
+    TextEncoding requested;
     TextEncoding encoding;
     char *text;
     char *etag;
@@ -900,7 +998,7 @@ static void read_file_worker(GTask *task, gpointer source, gpointer data, GCance
 {
     FileRead *read = data;
     g_autoptr(GError) error = NULL;
-    read->text = read_file_text(G_FILE(source), read->limit, &read->encoding,
+    read->text = read_file_text(G_FILE(source), read->limit, read->requested, &read->encoding,
                                 &read->etag, cancel, &error);
     if (read->text)
         g_task_return_boolean(task, TRUE);
@@ -927,7 +1025,7 @@ static void file_read_finished(GObject *source, GAsyncResult *result, gpointer d
 
 /* Run a file read in a worker while a modal dialog offers cancellation. */
 static char *read_file_with_cancel(Editor *editor, GFile *file, gsize limit,
-                                   TextEncoding *encoding, char **etag, GError **error)
+                                   TextEncoding requested, TextEncoding *encoding, char **etag, GError **error)
 {
     GtkWidget *dialog = gtk_message_dialog_new(window(editor),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -941,6 +1039,7 @@ static char *read_file_with_cancel(Editor *editor, GFile *file, gsize limit,
     g_autoptr(GTask) task = g_task_new(file, cancel, file_read_finished, dialog_ref);
     FileRead *read = g_new0(FileRead, 1);
     read->limit = limit;
+    read->requested = requested;
     g_task_set_task_data(task, read, free_file_read);
     g_task_run_in_thread(task, read_file_worker);
     /*
@@ -1047,26 +1146,16 @@ static void watch_document_file(Document *doc)
     check_document_file(doc);
 }
 
-/* Handle the file-change banner without replacing edits unless Reload is confirmed. */
-static void reload_file_notice(GtkInfoBar *bar, int response, gpointer data)
+/* Reload the disk revision, preserving the current tab and cursor on success. */
+static void reload_document(Document *doc, TextEncoding requested)
 {
-    Document *doc = data;
     Editor *editor = doc->editor;
-    if (response == GTK_RESPONSE_CLOSE) {
-        gtk_widget_hide(GTK_WIDGET(bar));
+    if (!doc->file)
         return;
-    }
-    if (response == GTK_RESPONSE_APPLY) {
-        save_document_to(doc, TRUE, TRUE);
-        return;
-    }
-    if (response != GTK_RESPONSE_ACCEPT || !doc->file)
-        return;
-
     g_autoptr(GtkWidget) page = g_object_ref(doc->page);
     g_autoptr(GFile) file = g_object_ref(doc->file);
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
-    if (gtk_text_buffer_get_modified(buffer)) {
+    if (document_modified(doc)) {
         GtkWidget *dialog = gtk_message_dialog_new(window(editor), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
             GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "Reload and discard unsaved edits?");
         gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Reload", GTK_RESPONSE_ACCEPT, NULL);
@@ -1080,9 +1169,9 @@ static void reload_file_notice(GtkInfoBar *bar, int response, gpointer data)
     g_autoptr(GError) error = NULL;
     g_autofree char *etag = NULL;
     TextEncoding encoding;
-    g_autofree char *text = read_file_with_cancel(editor, file, DOCUMENT_LIMIT, &encoding, &etag, &error);
+    g_autofree char *text = read_file_with_cancel(editor, file, DOCUMENT_LIMIT, requested, &encoding, &etag, &error);
     if (!editor->window || gtk_notebook_page_num(editor->notebook, page) < 0 ||
-        !g_file_equal(file, doc->file) || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        (!doc->file || !g_file_equal(file, doc->file)) || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
     if (!text) {
         show_error(editor, "Could not reload file", error->message);
@@ -1101,8 +1190,90 @@ static void reload_file_notice(GtkInfoBar *bar, int response, gpointer data)
     g_free(doc->etag);
     doc->etag = g_steal_pointer(&etag);
     doc->encoding = encoding;
+    doc->disk_encoding = encoding;
     watch_document_file(doc);
     refresh_document(doc);
+    schedule_session_checkpoint(editor);
+}
+
+/* Handle the file-change banner without replacing edits unless Reload is confirmed. */
+static void reload_file_notice(GtkInfoBar *bar, int response, gpointer data)
+{
+    Document *doc = data;
+    if (response == GTK_RESPONSE_CLOSE) {
+        gtk_widget_hide(GTK_WIDGET(bar));
+        return;
+    }
+    if (response == GTK_RESPONSE_APPLY) {
+        save_document_to(doc, TRUE, TRUE);
+        return;
+    }
+    if (response != GTK_RESPONSE_ACCEPT || !doc->file)
+        return;
+
+    reload_document(doc, doc->disk_encoding);
+}
+
+/* Choose an input or output encoding without changing the document. */
+static gboolean choose_encoding(Editor *editor, const char *title, const char *detail,
+                                TextEncoding initial, TextEncoding *chosen)
+{
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(title, window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 12);
+    GtkWidget *label = gtk_label_new(detail);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(content), label, FALSE, FALSE, 6);
+    GtkWidget *picker = gtk_combo_box_text_new();
+    for (int i = TEXT_UTF8; i < TEXT_ENCODING_COUNT; ++i)
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(picker), textfile_encoding_name(i));
+    gtk_combo_box_set_active(GTK_COMBO_BOX(picker), initial);
+    gtk_box_pack_start(GTK_BOX(content), picker, FALSE, FALSE, 6);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(dialog);
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    *chosen = gtk_combo_box_get_active(GTK_COMBO_BOX(picker));
+    gtk_widget_destroy(dialog);
+    return response == GTK_RESPONSE_ACCEPT && *chosen >= TEXT_UTF8 && *chosen < TEXT_ENCODING_COUNT;
+}
+
+/* Reinterpret disk bytes or validate a new output encoding for the next save. */
+static void change_document_encoding(Document *doc, gboolean reopen)
+{
+    Editor *editor = doc->editor;
+    if (reopen && !doc->file) {
+        show_error(editor, "No file to reopen", "Save the tab before reopening it with an encoding.");
+        return;
+    }
+    g_autoptr(GtkWidget) page = g_object_ref(doc->page);
+    TextEncoding chosen;
+    if (!choose_encoding(editor, reopen ? "Reopen with Encoding" : "Convert Encoding",
+            reopen ? "Read the file again using the selected encoding." :
+                     "Write the document in the selected encoding the next time it is saved.",
+            reopen ? doc->disk_encoding : doc->encoding, &chosen) ||
+        !editor->window || gtk_notebook_page_num(editor->notebook, page) < 0)
+        return;
+    if (reopen) {
+        reload_document(doc, chosen);
+        return;
+    }
+    if (chosen == doc->encoding)
+        return;
+    GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    g_autofree char *text = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) encoded = textfile_encode(text, chosen, &error);
+    if (!encoded) {
+        show_error(editor, "Could not convert encoding", error->message);
+        return;
+    }
+    doc->encoding = chosen;
+    refresh_document(doc);
+    schedule_session_checkpoint(editor);
 }
 
 /* Open the tab's parent location with the desktop file manager. */
@@ -1191,7 +1362,7 @@ static void remember_recent_file(Editor *editor, GFile *file)
  * Reuse an existing tab or load the file into a clean or newly created
  * document.
  */
-static void open_file(Editor *editor, GFile *file, gboolean new_tab)
+static void open_file(Editor *editor, GFile *file, gboolean new_tab, TextEncoding requested)
 {
     Document *doc = find_document(editor, file);
     if (doc) {
@@ -1203,9 +1374,18 @@ static void open_file(Editor *editor, GFile *file, gboolean new_tab)
     g_autoptr(GError) error = NULL;
     g_autofree char *etag = NULL;
     TextEncoding encoding;
-    g_autofree char *text = read_file_with_cancel(editor, file, DOCUMENT_LIMIT, &encoding, &etag, &error);
+    g_autofree char *text = read_file_with_cancel(editor, file, DOCUMENT_LIMIT, requested, &encoding, &etag, &error);
     if (!editor->window || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
+    if (!text && requested == TEXT_AUTO &&
+        (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA) || error->domain == G_CONVERT_ERROR)) {
+        TextEncoding chosen;
+        g_autofree char *name = g_file_get_parse_name(file);
+        g_autofree char *detail = g_strdup_printf("%s could not be decoded automatically. Choose its encoding.", name);
+        if (choose_encoding(editor, "Open with Encoding", detail, TEXT_WINDOWS_1252, &chosen) && editor->window)
+            open_file(editor, file, new_tab, chosen);
+        return;
+    }
     if (!text) {
         g_autofree char *name = g_file_get_parse_name(file);
         g_autofree char *title = g_strdup_printf("Could not open %s", name);
@@ -1230,6 +1410,7 @@ static void open_file(Editor *editor, GFile *file, gboolean new_tab)
     doc->file = g_object_ref(file);
     doc->etag = g_steal_pointer(&etag);
     doc->encoding = encoding;
+    doc->disk_encoding = encoding;
     watch_document_file(doc);
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
     gtk_source_buffer_begin_not_undoable_action(doc->buffer);
@@ -1256,6 +1437,8 @@ static void capture_tab(GKeyFile *session, const char *group, Document *doc, gsi
     GtkTextIter cursor;
     gtk_text_buffer_get_iter_at_mark(buffer, &cursor, gtk_text_buffer_get_insert(buffer));
     g_key_file_set_integer(session, group, "Cursor", gtk_text_iter_get_offset(&cursor));
+    if (doc->file)
+        g_key_file_set_integer(session, group, "DiskEncoding", doc->disk_encoding);
     if (doc->file) {
         g_autofree char *uri = g_file_get_uri(doc->file);
         g_key_file_set_string(session, group, "File", uri);
@@ -1266,7 +1449,7 @@ static void capture_tab(GKeyFile *session, const char *group, Document *doc, gsi
         gtk_text_view_get_wrap_mode(GTK_TEXT_VIEW(doc->view)) != GTK_WRAP_NONE);
     g_key_file_set_boolean(session, group, "Whitespace", gtk_source_space_drawer_get_enable_matrix(
         gtk_source_view_get_space_drawer(doc->view)));
-    if (!remaining || !gtk_text_buffer_get_modified(buffer))
+    if (!remaining || !document_modified(doc))
         return;
 
     GtkTextIter start, end;
@@ -1351,6 +1534,10 @@ static Document *restore_tab(Editor *editor, GKeyFile *session, const char *grou
     g_autofree char *uri = g_key_file_get_string(session, group, "File", NULL);
     g_autoptr(GFile) file = uri && *uri ? g_file_new_for_uri(uri) : NULL;
     g_autofree char *edits = recovery ? g_key_file_get_string(session, group, "Edits", NULL) : NULL;
+    int disk_encoding = g_key_file_get_integer(session, group, "DiskEncoding", NULL);
+    if (!g_key_file_has_key(session, group, "DiskEncoding", NULL) ||
+        disk_encoding < TEXT_UTF8 || disk_encoding >= TEXT_ENCODING_COUNT)
+        disk_encoding = TEXT_AUTO;
     Document *doc = file ? find_document(editor, file) : NULL;
     if (edits && strlen(edits) <= DOCUMENT_LIMIT && g_utf8_validate(edits, -1, NULL)) {
         /* A conflicting live tab keeps its edits. Recover the snapshot as untitled. */
@@ -1369,13 +1556,14 @@ static Document *restore_tab(Editor *editor, GKeyFile *session, const char *grou
             }
         }
         int encoding = g_key_file_get_integer(session, group, "Encoding", NULL);
-        doc->encoding = encoding >= TEXT_UTF8 && encoding <= TEXT_UTF32_BE ? encoding : TEXT_UTF8;
+        doc->encoding = encoding >= TEXT_UTF8 && encoding < TEXT_ENCODING_COUNT ? encoding : TEXT_UTF8;
+        doc->disk_encoding = disk_encoding == TEXT_AUTO ? TEXT_UTF8 : disk_encoding;
         gtk_source_buffer_begin_not_undoable_action(doc->buffer);
         gtk_text_buffer_set_text(GTK_TEXT_BUFFER(doc->buffer), edits, -1);
         gtk_source_buffer_end_not_undoable_action(doc->buffer);
         gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(doc->buffer), TRUE);
     } else if (file && !doc) {
-        open_file(editor, file, FALSE);
+        open_file(editor, file, FALSE, disk_encoding);
         if (!editor->window)
             return NULL;
         doc = find_document(editor, file);
@@ -1488,7 +1676,7 @@ static void open_recent_action(GSimpleAction *action, GVariant *parameter, gpoin
 {
     (void)action;
     g_autoptr(GFile) file = g_file_new_for_uri(g_variant_get_string(parameter, NULL));
-    open_file(data, file, FALSE);
+    open_file(data, file, FALSE, TEXT_AUTO);
 }
 
 /* Let the user select one or more files and open each selected item. */
@@ -1503,7 +1691,7 @@ static void choose_files(Editor *editor)
         files = gtk_file_chooser_get_files(chooser);
     gtk_widget_destroy(dialog);
     for (GSList *item = files; item; item = item->next)
-        open_file(editor, item->data, FALSE);
+        open_file(editor, item->data, FALSE, TEXT_AUTO);
     g_slist_free_full(files, g_object_unref);
 }
 
@@ -1572,7 +1760,7 @@ static GString *read_dropped_text(Editor *editor, GStrv uris)
         g_autoptr(GFile) file = g_file_new_for_uri(uris[i]);
         g_autoptr(GError) error = NULL;
         TextEncoding encoding;
-        g_autofree char *text = read_file_with_cancel(editor, file, DOCUMENT_LIMIT - combined->len, &encoding, NULL, &error);
+        g_autofree char *text = read_file_with_cancel(editor, file, DOCUMENT_LIMIT - combined->len, TEXT_AUTO, &encoding, NULL, &error);
         if (!editor->window || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
             return NULL;
         if (!text) {
@@ -1621,7 +1809,7 @@ static void open_dropped_files(Editor *editor, GStrv uris, gboolean new_tab)
 {
     for (guint i = 0; editor->window && uris[i]; ++i) {
         g_autoptr(GFile) file = g_file_new_for_uri(uris[i]);
-        open_file(editor, file, new_tab);
+        open_file(editor, file, new_tab, TEXT_AUTO);
     }
 }
 
@@ -1675,6 +1863,33 @@ static void drag_received(GtkWidget *widget, GdkDragContext *context, gint x, gi
         return;
     }
     apply_dropped_text(buffer, action, text);
+}
+
+/* Update the close commands after the tab count or active position changes. */
+static void update_tab_actions(GtkNotebook *notebook, GtkWidget *page, guint index, gpointer data)
+{
+    (void)page;
+    (void)index;
+    Editor *editor = data;
+    if (!editor->window || gtk_widget_in_destruction(editor->window))
+        return;
+
+    int current = gtk_notebook_get_current_page(notebook);
+    int count = gtk_notebook_get_n_pages(notebook);
+    const struct {
+        const char *name;
+        gboolean enabled;
+    } states[] = {
+        {"close", current >= 0},
+        {"close-left", current > 0},
+        {"close-right", current >= 0 && current < count - 1},
+        {"close-others", current >= 0 && count > 1},
+        {"close-all", count > 0},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(states); ++i) {
+        GAction *action = g_action_map_lookup_action(G_ACTION_MAP(editor->window), states[i].name);
+        g_simple_action_set_enabled(G_SIMPLE_ACTION(action), states[i].enabled);
+    }
 }
 
 /* Refresh document-dependent controls when the active notebook page changes. */
@@ -1782,14 +1997,35 @@ static void scheme_changed(GtkComboBox *box, gpointer data)
     save_preferences(editor);
 }
 
+/* Materialise the bundled style XML alongside generated profile schemes. */
+static void write_bundled_schemes(const char *directory)
+{
+    const char *names[] = {"dark-grey.xml", "black-white.xml", "green-mono.xml", "amber-mono.xml"};
+    for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
+        g_autofree char *resource = g_strconcat("/org/tarboedit/TarboEdit/styles/", names[i], NULL);
+        g_autoptr(GError) error = NULL;
+        g_autoptr(GBytes) bytes = g_resources_lookup_data(resource, G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
+        if (bytes) {
+            g_autofree char *path = g_build_filename(directory, names[i], NULL);
+            gsize size;
+            const char *xml = g_bytes_get_data(bytes, &size);
+            g_file_set_contents(path, xml, size, &error);
+        }
+        if (error)
+            g_warning("Could not load bundled colour scheme %s: %s", names[i], error->message);
+    }
+}
+
 /*
  * Regenerate custom profiles, rebuild the language manager, and refresh open
  * tabs.
  */
 static void reload_profiles(Editor *editor)
 {
-    if (editor->generated_profiles)
+    if (editor->generated_profiles) {
         profile_generate_all(editor->config_dir, editor->generated_profiles);
+        write_bundled_schemes(editor->generated_profiles);
+    }
     g_clear_object(&editor->languages);
     editor->languages = gtk_source_language_manager_new();
     const char *const *default_paths = gtk_source_language_manager_get_search_path(editor->languages);
@@ -1885,12 +2121,14 @@ static void apply_chrome(Editor *editor, gboolean dark)
         "headerbar.tarbo-header button:not(.titlebutton) { color: @tarbo_header_fg; }"
         ".tarbo-toolbar button:hover, .tarbo-toolbar button:active, dialog button:hover,"
         "dialog button:active, headerbar.tarbo-header button:hover, dialog check:checked,"
-        "menuitem:hover, popover modelbutton:hover {"
+        "menuitem:hover, popover modelbutton:hover, popover.tarbo-hover-menu button.tarbo-hover-row:hover {"
         "  background-image: none; background-color: @tarbo_hover; color: @tarbo_text;"
         "}"
         ".tarbo-toolbar button { min-height: 24px; min-width: 0; padding: 1px 8px; margin: 0; }"
         ".tarbo-status button { min-height: 16px; min-width: 0; padding: 0 5px; }"
-        "menu menuitem, menu menuitem label { color: @tarbo_text; }"
+        "menu menuitem, menu menuitem label, popover.tarbo-hover-menu button.tarbo-hover-row { color: @tarbo_text; }"
+        "popover.tarbo-hover-menu button.tarbo-hover-row:disabled { opacity: 0.5; }"
+        "popover.tarbo-hover-menu button.tarbo-hover-row { min-height: 0; padding: 3px 8px; margin: 0; }"
         ".tarbo-toolbar button:disabled, dialog button:disabled, menuitem:disabled { opacity: 0.6; }"
         "notebook.tarbo-tabs > header {"
         "  background-image: none; background-color: @tarbo_surface; border-color: @tarbo_stroke;"
@@ -1984,8 +2222,8 @@ static void apply_appearance(Editor *editor)
     apply_chrome(editor, dark);
 
     gboolean show_toolbar = preference_enabled(editor, "Toolbar", TRUE);
-    const char *title = show_toolbar ? TARBOEDIT_NAME :
-        TARBOEDIT_NAME " (Ctrl+Shift+F11 to show menu)";
+    const char *title = show_toolbar ? TARBOEDIT_WINDOW_TITLE :
+        TARBOEDIT_WINDOW_TITLE " (Ctrl+Shift+F11 to show menu)";
     gtk_header_bar_set_title(editor->header, title);
     gtk_window_set_title(window(editor), title);
     gtk_widget_set_visible(editor->toolbar, show_toolbar);
@@ -2379,6 +2617,8 @@ static void activate_action(GSimpleAction *action, GVariant *parameter, gpointer
             gtk_window_unfullscreen(window(editor));
         else
             gtk_window_fullscreen(window(editor));
+    } else if (g_str_equal(name, "license")) {
+        show_license_dialog(window(editor));
     } else if (g_str_equal(name, "about")) {
         show_about_dialog(window(editor));
     } else if (g_str_equal(name, "edit-profiles")) {
@@ -2399,8 +2639,14 @@ static void activate_action(GSimpleAction *action, GVariant *parameter, gpointer
         save_document(doc, FALSE);
     } else if (doc && g_str_equal(name, "save-as")) {
         save_document(doc, TRUE);
+    } else if (doc && g_str_equal(name, "reopen-encoding")) {
+        change_document_encoding(doc, TRUE);
+    } else if (doc && g_str_equal(name, "convert-encoding")) {
+        change_document_encoding(doc, FALSE);
     } else if (doc && g_str_equal(name, "close")) {
         close_document(doc);
+    } else if (g_str_has_prefix(name, "close-")) {
+        close_tab_group(editor, name);
     } else if (doc && g_str_equal(name, "undo")) {
         if (gtk_source_buffer_can_undo(doc->buffer))
             gtk_source_buffer_undo(doc->buffer);
@@ -2417,7 +2663,13 @@ static const struct {
     {"open", "Open…", "<Primary>o"},
     {"save", "Save", "<Primary>s"},
     {"save-as", "Save As…", "<Primary><Shift>s"},
-    {"close", "Close Tab", "<Primary>w"},
+    {"reopen-encoding", "Reopen with Encoding…", NULL},
+    {"convert-encoding", "Convert Encoding…", NULL},
+    {"close", "Close Current", "<Primary>w"},
+    {"close-left", "Close All to the Left", NULL},
+    {"close-right", "Close All to the Right", NULL},
+    {"close-others", "Close All but Current", NULL},
+    {"close-all", "Close All", NULL},
     {"reopen-tab", "Reopen Closed Tab", "<Primary><Shift>t"},
     {"restore-session", "Restore Previous Session", NULL},
     {"undo", "Undo", "<Primary>z"},
@@ -2436,6 +2688,7 @@ static const struct {
     {"profiles", "Open Profiles Folder", "<Primary><Shift>o"},
     {"reload", "Reload Language and Colour Profiles", "<Primary><Shift>r"},
     {"fullscreen", "Toggle Full Screen", "F11"},
+    {"license", "License", NULL},
     {"about", "About", "F1"},
     {"quit", "Exit", "<Primary>q"}
 };
@@ -2509,13 +2762,12 @@ static void append_menu_items(GMenu *menu, GMenuModel *items)
 /* Create a compact toolbar dropdown backed by a GTK menu model. */
 static GtkWidget *toolbar_menu_button(const char *label, GMenuModel *menu)
 {
-    GtkWidget *button = gtk_menu_button_new();
+    GtkWidget *button = gtk_button_new();
     gtk_button_set_label(GTK_BUTTON(button), label);
     gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name("pan-down-symbolic", GTK_ICON_SIZE_MENU));
     gtk_button_set_image_position(GTK_BUTTON(button), GTK_POS_RIGHT);
     gtk_button_set_always_show_image(GTK_BUTTON(button), TRUE);
-    gtk_menu_button_set_use_popover(GTK_MENU_BUTTON(button), FALSE);
-    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(button), menu);
+    hover_menu_attach(button, menu);
     return button;
 }
 
@@ -2563,8 +2815,10 @@ static GtkWidget *build_edit_button(Editor *editor, GMenuModel *operations, GMen
     append_command(lines, "line-comment");
     append_menu_items(lines, operations);
     append_menu_items(lines, endings);
-    g_menu_append_section(menu, NULL, G_MENU_MODEL(lines));
-    g_menu_append_section(menu, NULL, sorting);
+    g_autoptr(GMenu) line_operations_menu = g_menu_new();
+    g_menu_append_section(line_operations_menu, NULL, G_MENU_MODEL(lines));
+    g_menu_append_section(line_operations_menu, NULL, sorting);
+    g_menu_append_submenu(menu, "Line Operations", G_MENU_MODEL(line_operations_menu));
     g_menu_append_section(menu, NULL, folding);
 
     return toolbar_menu_button("Edit", G_MENU_MODEL(menu));
@@ -2586,7 +2840,15 @@ static GtkWidget *build_file_button(Editor *editor)
     g_menu_append_submenu(commands, "Recent", G_MENU_MODEL(editor->recent_files));
     append_command(commands, "save");
     append_command(commands, "save-as");
-    append_command(commands, "close");
+    append_command(commands, "reopen-encoding");
+    append_command(commands, "convert-encoding");
+    g_autoptr(GMenu) tabs = g_menu_new();
+    append_command(tabs, "close");
+    append_command(tabs, "close-left");
+    append_command(tabs, "close-right");
+    append_command(tabs, "close-others");
+    append_command(tabs, "close-all");
+    g_menu_append_submenu(commands, "Tabs", G_MENU_MODEL(tabs));
     append_command(commands, "reopen-tab");
     append_command(commands, "restore-session");
     g_autoptr(GMenu) exit = g_menu_new();
@@ -2654,13 +2916,13 @@ static void build_window(Editor *editor)
     else
         g_warning("Could not load the TarboEdit window icon: %s", icon_error->message);
     editor->window = gtk_application_window_new(editor->application);
-    gtk_window_set_title(window(editor), TARBOEDIT_NAME);
+    gtk_window_set_title(window(editor), TARBOEDIT_WINDOW_TITLE);
     gtk_window_set_default_size(window(editor), 960, 640);
     g_signal_connect(editor->window, "delete-event", G_CALLBACK(window_closing), editor);
     g_signal_connect(editor->window, "destroy", G_CALLBACK(window_destroyed), editor);
 
     editor->header = GTK_HEADER_BAR(gtk_header_bar_new());
-    gtk_header_bar_set_title(editor->header, TARBOEDIT_NAME);
+    gtk_header_bar_set_title(editor->header, TARBOEDIT_WINDOW_TITLE);
     gtk_header_bar_set_has_subtitle(editor->header, FALSE);
     gtk_header_bar_set_show_close_button(editor->header, TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(editor->header)), "tarbo-header");
@@ -2707,7 +2969,7 @@ static void build_window(Editor *editor)
         g_signal_connect(action, "activate", G_CALLBACK(activate_action), editor);
         g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(action));
         g_autofree char *detailed_name = g_strconcat("win.", actions[i].name, NULL);
-        if (g_str_has_prefix(actions[i].name, "convert-")) {
+        if (g_str_equal(actions[i].name, "convert-lf") || g_str_equal(actions[i].name, "convert-crlf")) {
             g_menu_append(endings, actions[i].label, detailed_name);
         } else if (g_str_equal(actions[i].name, "fold-all") || g_str_equal(actions[i].name, "unfold-all")) {
             g_menu_append(folding, actions[i].label, detailed_name);
@@ -2717,7 +2979,7 @@ static void build_window(Editor *editor)
             g_menu_append(languages, actions[i].label, detailed_name);
         } else if (g_str_equal(actions[i].name, "fullscreen")) {
             g_menu_prepend(view, actions[i].label, detailed_name);
-        } else if (g_str_equal(actions[i].name, "about")) {
+        } else if (g_str_equal(actions[i].name, "license") || g_str_equal(actions[i].name, "about")) {
             g_menu_append(help, actions[i].label, detailed_name);
         }
         if (actions[i].accelerator)
@@ -2746,8 +3008,8 @@ static void build_window(Editor *editor)
                           G_MENU_MODEL(sorting), G_MENU_MODEL(folding)),
         toolbar_menu_button("View", G_MENU_MODEL(view)),
         toolbar_menu_button("Languages", G_MENU_MODEL(languages)),
-        toolbar_menu_button("Help", G_MENU_MODEL(help)),
         build_tools_button(editor),
+        toolbar_menu_button("Help", G_MENU_MODEL(help)),
     };
     for (guint i = 0; i < G_N_ELEMENTS(menu_buttons); ++i) {
         if (i > 0)
@@ -2784,6 +3046,9 @@ static void build_window(Editor *editor)
     gtk_box_pack_start(GTK_BOX(layout), GTK_WIDGET(editor->notebook), TRUE, TRUE, 0);
     g_signal_connect_after(editor->notebook, "switch-page", G_CALLBACK(page_switched), editor);
     g_signal_connect_after(editor->notebook, "page-reordered", G_CALLBACK(page_switched), editor);
+    const char *tab_signals[] = {"switch-page", "page-reordered", "page-added", "page-removed"};
+    for (guint i = 0; i < G_N_ELEMENTS(tab_signals); ++i)
+        g_signal_connect_after(editor->notebook, tab_signals[i], G_CALLBACK(update_tab_actions), editor);
 
     editor->status = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     gtk_style_context_add_class(gtk_widget_get_style_context(editor->status), "tarbo-status");
@@ -2857,7 +3122,7 @@ static void application_open(GApplication *application, GFile **files, gint coun
     application_activate(GTK_APPLICATION(application), data);
     Editor *editor = data;
     for (int i = 0; editor->window && i < count; ++i)
-        open_file(editor, files[i], FALSE);
+        open_file(editor, files[i], FALSE, TEXT_AUTO);
 }
 
 /*

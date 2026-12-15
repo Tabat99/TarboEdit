@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<style-scheme id="tarbo-amber-mono" name="Amber Monochrome" version="1.0">
+  <description>Amber phosphor on a near-black background</description>
+  <style name="text" foreground="#ffc173" background="#120d06"/>
+  <style name="selection" foreground="#ffe0af" background="#553712"/>
+  <style name="selection-unfocused" foreground="#ffc173" background="#25190b"/>
+  <style name="cursor" foreground="#ffe0af"/>
+  <style name="secondary-cursor" foreground="#ffc173"/>
+  <style name="current-line" background="#25190b"/>
+  <style name="line-numbers" foreground="#bc9260" background="#1a1208"/>
+  <style name="current-line-number" foreground="#ffe0af" background="#25190b"/>
+  <style name="right-margin" foreground="#bc9260" background="#120d06"/>
+  <style name="draw-spaces" foreground="#bc9260"/>
+  <style name="background-pattern" background="#25190b"/>
+  <style name="bracket-match" foreground="#ffe0af" background="#553712"/>
+  <style name="bracket-mismatch" foreground="#ffe0af" background="#553712" bold="true"/>
+  <style name="search-match" foreground="#ffe0af" background="#553712"/>
+  <style name="def:comment" foreground="#c09b72" italic="true"/>
+  <style name="def:string" foreground="#ffc173"/>
+  <style name="def:constant" foreground="#ffcd8e"/>
+  <style name="def:number" foreground="#ffcd8e"/>
+  <style name="def:keyword" foreground="#ffe0af" bold="true"/>
+  <style name="def:statement" foreground="#ffe0af"/>
+  <style name="def:builtin" foreground="#ffe0af"/>
+  <style name="def:type" foreground="#ffe0af"/>
+  <style name="def:preprocessor" foreground="#ffe0af"/>
+  <style name="def:special-char" foreground="#ffe0af"/>
+  <style name="def:function" foreground="#ffc173"/>
+  <style name="def:heading" foreground="#ffe0af" bold="true"/>
+  <style name="def:note" foreground="#ffe0af"/>
+  <style name="def:error" foreground="#ffe0af" background="#553712" bold="true"/>
+  <style name="def:warning" foreground="#ffe0af" background="#553712"/>
+</style-scheme>

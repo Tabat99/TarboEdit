@@ -96,6 +96,12 @@ TarboEdit icon and is removed at uninstall. Your default apps stay as set.
 
 ## Editing
 
+Hover over **File**, **Edit**, **View**, **Languages**, **Tools**, or **Help**
+to open its menu. Hover over a submenu row such as **Recent** to open it beside its parent.
+Top-level menus open below their titles and scroll if they need more room.
+Move away from both the title and the dropdown to dismiss the menu.
+Hovering and clicking open the same dropdown with keyboard shortcuts.
+
 Drop files from the file manager onto TarboEdit. An untouched Untitled tab
 opens the first file, and any additional files open in their own tabs. If
 the current tab has a document or edit history, choose whether to open the
@@ -105,15 +111,22 @@ you choose **Open in new tab**. When inserting or replacing, a multi-file drop
 joins the files in drop order without adding separators. The edit keeps the
 current file and encoding and can be undone in one step.
 
-The toolbar’s **File** menu contains New, Open, Recent, Save, Save As, and
-Exit. Recent remembers the last ten distinct files opened across restarts.
+**File → Recent** remembers the last ten distinct files opened across restarts.
+**File → Tabs** can close the current tab, all tabs to its left or right,
+all other tabs, or all tabs. TarboEdit prompts about unsaved changes before
+closing any tabs in the group. Closing every tab leaves a blank document.
 
 Drag tabs to reorder them. Closing a changed tab or quitting prompts you to
 save your work.
 
 New files use UTF-8, which includes ASCII. The editor preserves UTF-8 BOMs and
-BOM-marked UTF-16 and UTF-32 byte order when saving an existing file. It reports
-an error for invalid input and files containing NUL characters. File opens
+BOM-marked UTF-16 and UTF-32 byte order when saving an existing file. If the
+file cannot be decoded automatically, choose an encoding such as Windows-1252,
+DOS CP437, or ISO-8859-1. **File → Reopen with Encoding** rereads the current
+file from disk and asks before discarding changes. **File → Convert Encoding**
+keeps the current text and changes how the next save writes it. Converting
+to a legacy encoding reports characters that cannot be represented.
+Files containing NUL characters are rejected. File opens
 and combined drops have a 32 MiB input and decoded-text limit. Use **Cancel**
 in the read dialog to stop waiting for a file.
 
@@ -148,8 +161,8 @@ references such as `$1`, `${name}`, and `\1` are supported. **Find All**
 displays the first 1,000 results and reports the full count. Replacements
 are checked against a 32 MiB operation budget before edits begin.
 
-**Help → About** opens the program information, with the full license
-available from its **License** button.
+**Help → License** opens the full license. **Help → About** shows the
+program information and build version.
 
 ## Line operations and folding
 
@@ -157,18 +170,27 @@ The toolbar’s **Edit** menu groups Undo and Redo, clipboard commands, Find,
 Replace, Go to Line, line cleanup and line endings, sorting, and folding. **Paste Plain** takes
 only text from the clipboard. Menus show keyboard shortcuts beside the commands.
 
-**Line Operations** removes empty lines, whitespace-only lines or exact
+**Edit → Line Operations** removes empty lines, whitespace-only lines or exact
 duplicates, trims trailing spaces and tabs, and sorts lines in either
 direction. It works on the selected lines or, with no selection, the current
 tab. The first copy of each duplicate is retained.
 
 **Go to Line…** takes a one-based line number. The status bar shows the
-document's line endings. Use its menu or **Edit** to convert the
+document's line endings. Use its menu or **Edit → Line Operations** to convert the
 whole tab to LF or CRLF. Text changes from either menu group are undoable.
 
-Enable **Foldable** on a multiline delimiter in the Language Profile Editor.
-Click its gutter arrow to collapse or expand the interior. The opening and
-closing lines stay visible. Use **Edit → Fold All** or **Unfold All** for
+Click **[−]** beside an expanded block to fold it, or **[+]** to unfold it.
+C, C++, Objective-C, C#, Java, Rust, Go, CSS, and JSON support built-in brace
+folding. A collapsed brace block hides its body and both braces, leaving the
+header visible. A typedef also hides its trailing declarator. Other text after
+the closing brace stays visible. Multiline block comments
+can fold where the language defines them.
+The lexer keeps braces in comments and strings out of code folds.
+For custom profiles, enable **Foldable** on a multiline delimiter in the
+Language Profile Editor. The opening and closing lines stay visible. An optional **Middle fold marker** such as
+`else` separates the range into independently foldable sections. Select
+**Match only inside block comments** to keep region markers in ordinary
+code from triggering a rule. Use **Edit → Fold All** or **Unfold All** for
 the current tab. The updated Turbo Pascal and ca65 examples include foldable
 rules. For existing copies of these profiles, either enable **Foldable** on
 the corresponding rules or load the updated example.
@@ -181,8 +203,9 @@ colours, or toggle the toolbar, status bar, and line numbers. Changes apply
 immediately. **F11** toggles full screen. **Ctrl+Shift+F11** shows or hides the
 toolbar, and the title bar displays the restore shortcut while the toolbar is
 hidden. The rightmost toolbar selector changes the editor's syntax
-colour scheme. **Follow appearance**
-uses the default scheme for the current light or dark mode.
+colour scheme. It includes **Dark Grey**, **Black on White**, **Green Monochrome**,
+and **Amber Monochrome**. **Follow appearance** uses Dark Grey in dark mode
+and Classic in light mode, with custom language colours where enabled.
 
 **View → Word Wrap** applies to the current tab. The menu checkmark follows
 the active tab, and new tabs start with wrapping off. **View → Show Whitespace**
@@ -276,6 +299,13 @@ TarboEdit `.ini` profile. The editor opens its fields and rules. **Save Copy**
 adds the edited profile to your profile list. Select that saved profile from
 the list to edit it in place later. The source file stays intact.
 
+The same picker accepts a Notepad++ UDL 2.x XML export containing one
+language. Review the converted profile and any settings flagged by the
+importer, then use **Save Copy** to write a native TarboEdit profile.
+Keyword groups, simple delimiters, comment markers, operators, and basic
+folding rules can be carried over. Custom number rules and fine-grained
+nesting may require manual adjustment.
+
 The repository includes two ready-to-load profiles and matching test files.
 
 | Profile | Test file |
@@ -344,11 +374,21 @@ sequence to each of **F5–F9**. Commands run through Bash on Linux and
 into the dialog for review. Importing does not apply or run the commands.
 
 Press the assigned function key or choose its **Tools** menu entry to run it.
-An unassigned key opens its configuration tab. Commands run in the active
-file's directory, or in your home directory for an untitled tab. The shell
-receives the file path as `TARBOEDIT_FILE` and the working directory as
-`TARBOEDIT_DIR`. Save any changes first if the commands need the latest file
-contents. TarboEdit displays the exit status and the first 256 KiB of combined
+An unassigned key opens its configuration tab. Commands start in the active
+file’s folder. If TarboEdit cannot start there, it shows an error and waits
+for a key. Open or save a local file before running an assignment.
+
+| Placeholder | Expands to |
+| --- | --- |
+| `%f%` | Filename only |
+| `%p%` | Folder path only |
+| `%s%` | Full path and filename |
+
+Put placeholders in double quotes to pass paths with spaces as single
+arguments. For example, `echo "%s%"` prints the active file’s full path on
+either platform. The shell also receives `TARBOEDIT_FILENAME`, `TARBOEDIT_DIR`,
+and `TARBOEDIT_FILE`. Save any changes first if the commands need the latest
+file contents. TarboEdit displays the exit status and the first 256 KiB of combined
 output. **Stop** terminates the shell. Programs it started separately may
 continue running.
 

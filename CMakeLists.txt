@@ -25,11 +25,13 @@ add_custom_command(OUTPUT "${resources}"
     COMMAND "${GLIB_COMPILE_RESOURCES}" --generate-source --sourcedir "${CMAKE_CURRENT_SOURCE_DIR}"
         --target "${resources}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources.xml"
     DEPENDS assets/resources.xml assets/cat.png assets/mode7-smooth.ttf License.txt packaging/tarboedit.svg
+        assets/styles/dark-grey.xml assets/styles/black-white.xml
+        assets/styles/green-mono.xml assets/styles/amber-mono.xml
     VERBATIM)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties("${resources}" PROPERTIES COMPILE_OPTIONS -Wno-overlength-strings)
 endif()
-add_executable(tarboedit src/editor.c src/folding.c src/line-ops.c src/about.c src/search.c src/language-picker.c src/profile.c src/shell-commands.c src/textfile.c "${resources}")
+add_executable(tarboedit src/editor.c src/folding.c src/hover-menu.c src/line-ops.c src/about.c src/search.c src/language-picker.c src/profile.c src/udl-import.c src/shell-commands.c src/textfile.c "${resources}")
 if(WIN32)
     enable_language(RC)
     set(icon_resource "${CMAKE_CURRENT_BINARY_DIR}/tarboedit.rc")

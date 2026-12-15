@@ -1,7 +1,7 @@
 /*
  * Conversion between on-disk text encodings and the editor's UTF-8 buffer. A
- * BOM selects the input encoding when present, and the saved encoding
- * preserves the original BOM convention on write.
+ * BOM selects the input encoding in automatic mode. Explicit decoding also
+ * supports legacy code pages, and saving uses the selected output encoding.
  */
 
 #include "textfile.h"
@@ -13,31 +13,51 @@ static const struct {
     const char *charset;
     const char *bom;
     gsize bom_length;
-} encodings[] = {
+} encodings[TEXT_ENCODING_COUNT] = {
     [TEXT_UTF8] = {"UTF-8", NULL, "", 0},
     [TEXT_UTF8_BOM] = {"UTF-8 BOM", NULL, "\xef\xbb\xbf", 3},
     [TEXT_UTF16_LE] = {"UTF-16 LE", "UTF-16LE", "\xff\xfe", 2},
     [TEXT_UTF16_BE] = {"UTF-16 BE", "UTF-16BE", "\xfe\xff", 2},
     [TEXT_UTF32_LE] = {"UTF-32 LE", "UTF-32LE", "\xff\xfe\x00\x00", 4},
+    [TEXT_WINDOWS_1252] = {"Windows-1252", "WINDOWS-1252", "", 0},
+    [TEXT_CP437] = {"DOS (CP437)", "CP437", "", 0},
+    [TEXT_ISO_8859_1] = {"ISO-8859-1", "ISO-8859-1", "", 0},
     [TEXT_UTF32_BE] = {"UTF-32 BE", "UTF-32BE", "\x00\x00\xfe\xff", 4},
 };
 
 /*
- * Detect a BOM, decode UTF-16 or UTF-32 when needed, and validate the UTF-8
- * result.
+ * Decode the requested encoding or detect a Unicode BOM, then validate
+ * the UTF-8 result.
  */
-char *textfile_decode(const char *bytes, gsize length, TextEncoding *encoding, GError **error)
+char *textfile_decode(const char *bytes, gsize length, TextEncoding requested, TextEncoding *encoding, GError **error)
 {
     *encoding = TEXT_UTF8;
     /* A UTF-32 LE BOM begins with the UTF-16 LE BOM. */
     for (int i = TEXT_UTF32_BE; i > TEXT_UTF8; --i) {
         gsize prefix = encodings[i].bom_length;
         if (length >= prefix && memcmp(bytes, encodings[i].bom, prefix) == 0) {
+            if (requested >= TEXT_WINDOWS_1252)
+                break;
+            if (requested != TEXT_AUTO && requested != i &&
+                !(requested == TEXT_UTF8 && i == TEXT_UTF8_BOM)) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                    "The file has a byte-order mark for a different encoding.");
+                return NULL;
+            }
             *encoding = i;
             bytes += prefix;
             length -= prefix;
             break;
         }
+    }
+
+    if (requested != TEXT_AUTO && *encoding == TEXT_UTF8) {
+        if (encodings[requested].bom_length) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                "The file is missing the byte-order mark for this encoding.");
+            return NULL;
+        }
+        *encoding = requested;
     }
 
     g_autofree char *converted = NULL;
@@ -50,7 +70,7 @@ char *textfile_decode(const char *bytes, gsize length, TextEncoding *encoding, G
             return NULL;
         if (consumed != length) {
             g_set_error_literal(error, G_CONVERT_ERROR, G_CONVERT_ERROR_PARTIAL_INPUT,
-                                "The file ends with an incomplete Unicode character.");
+                                "The file ends with an incomplete character.");
             return NULL;
         }
         bytes = converted;
@@ -59,7 +79,7 @@ char *textfile_decode(const char *bytes, gsize length, TextEncoding *encoding, G
 
     if (length > G_MAXINT || !g_utf8_validate(bytes, length, NULL)) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                            "Expected ASCII, UTF-8, or BOM-marked UTF-16/UTF-32 text without NUL characters.");
+                            "The file contains invalid text for this encoding or contains NUL characters.");
         return NULL;
     }
     return converted ? g_steal_pointer(&converted) : g_strndup(bytes, length);
