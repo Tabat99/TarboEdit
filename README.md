@@ -9,6 +9,8 @@ for the current desktop session. Dark mode is enabled by default.
 [Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
 [License](#license)
 
+<a href="TarboEdit01.png"><img src="TarboEdit01.png" alt="Main TarboEdit window" width="760"></a>
+
 ## Features
 
 - **Tabbed editing** with drag-and-drop, recent files, full-path tab tooltips,
