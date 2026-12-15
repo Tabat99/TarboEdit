@@ -1,0 +1,10 @@
+<!-- Declare the About, icon, and font assets that GLib embeds in the executable. -->
+
+<gresources>
+  <gresource prefix="/org/tarboedit/TarboEdit">
+    <file alias="cat.png">assets/cat.png</file>
+    <file compressed="true">License.txt</file>
+    <file alias="mode7-smooth.ttf" compressed="true">assets/mode7-smooth.ttf</file>
+    <file alias="tarboedit.svg">packaging/tarboedit.svg</file>
+  </gresource>
+</gresources>

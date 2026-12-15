@@ -1,0 +1,20 @@
+TarboEdit Mode 7 Regular
+
+Based on Teletext.fnt from BeebEm, supplied with BeebEmMint.
+BeebEm is copyright David Alan Gilbert and the other BeebEm contributors.
+The upstream BeebEm changelog credits the 2001 Teletext font update to
+Richard Gellman's 1.4 release. The BeebEmMint port is by mjd.
+
+Upstream source and notices:
+https://github.com/stardot/beebem-windows/blob/master/Teletext.fnt
+https://github.com/stardot/beebem-windows/blob/master/COPYRIGHT.txt
+https://github.com/stardot/beebem-windows/blob/master/CHANGES.md
+
+The included source bitmap is byte-for-byte identical to the upstream font.
+TarboEdit traces connected TrueType outlines from the bitmap, maps UK Teletext
+positions to their Unicode characters, and adds ASCII punctuation.
+
+The BeebEmMint distribution notice applies GPL-2.0-or-later to that
+distribution. This adaptation is distributed under GPL version 3 or later.
+See License.txt for the license. The source for regenerating the font is
+assets/Teletext.fnt and tools/build_mode7_font.py in the TarboEdit source tree.

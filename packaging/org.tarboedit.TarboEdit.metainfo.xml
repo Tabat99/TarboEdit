@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.tarboedit.TarboEdit</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>TarboEdit</name>
+  <summary>Lightweight text and source editor</summary>
+  <description>
+    <p>TarboEdit edits text and source files in tabs, with configurable syntax highlighting and search across open documents.</p>
+  </description>
+  <launchable type="desktop-id">org.tarboedit.TarboEdit.desktop</launchable>
+  <icon type="stock">tarboedit</icon>
+  <provides>
+    <mediatype>text/plain</mediatype>
+  </provides>
+</component>

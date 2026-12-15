@@ -1,0 +1,360 @@
+# TarboEdit
+
+TarboEdit is a lightweight, tabbed text and source-code editor for **Linux Mint**
+and **64-bit Windows 10 and 11**. It is written in C and built with CMake,
+GTK 3, and GtkSourceView 4. On Linux it uses GTK's X11 or Wayland backend
+for the current desktop session. Dark mode is enabled by default.
+
+[Build and run](#build-and-run) · [Build installers](#build-installers) ·
+[Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
+[License](#license)
+
+## Features
+
+- **Tabbed editing** with drag-and-drop, recent files, full-path tab tooltips,
+  UTF-8, and support for BOM-marked UTF-16 and UTF-32.
+- **Custom syntax highlighting** through native language profiles. Define
+  keyword groups, delimiters, comments, colours, indentation, and foldable
+  regions in the built-in profile editor.
+- **Find and replace** with literal, escaped, and regular-expression searches
+  across a selection, the current tab, or open documents.
+- **Line tools** for sorting, removing duplicates and blank lines, trimming
+  trailing whitespace, converting line endings, and toggling line comments.
+- **Per-tab word wrap and whitespace display**, configurable window controls
+  and colours, fullscreen, and the optional Mode 7 font.
+- **Session restore and crash recovery**, with an in-tab notice when a file
+  changes on disk.
+- **User-defined F5–F9 commands** with saved and shareable command sets. Uses
+  Bash on Linux and Command Prompt on Windows.
+
+## Build and run
+
+Run the build script from the project root on Linux Mint.
+
+```sh
+./build.sh
+./build/tarboedit
+```
+
+The script checks for CMake, a C toolchain, pkg-config, and the GtkSourceView 4
+and Fontconfig development packages. It uses `sudo apt install` only if a
+dependency is missing. With the dependencies already installed, you can also
+build directly with CMake.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+Run `./build/tarboedit file1.txt file2.c` to open files from a terminal, or
+run `sudo cmake --install build` to install the executable and launcher
+system-wide. To test a specific backend, quit any running TarboEdit instance
+and launch with `GDK_BACKEND=x11` or `GDK_BACKEND=wayland` in a matching
+desktop session. For Windows, follow [Build installers](#build-installers).
+
+## Release version
+
+Set the release version in the root `Version.txt`. Versions start with a
+digit and can contain letters, digits, and dot-separated components, such as
+`2.4D`. Rebuilding updates `tarboedit --version` and all installer names.
+
+## Build installers
+
+On Debian, Ubuntu, or Linux Mint, use the build dependencies above. For AppImage
+packaging, also install `binutils`, `curl`, `libglib2.0-bin`, `librsvg2-common`, and
+`adwaita-icon-theme` before running the installer build.
+
+```sh
+./build_Installers.sh
+```
+
+Output goes to `installers/`. Use `--deb-only` or `--appimage-only` to build
+one format. The AppImage bundles GTK, GtkSourceView, and their resources.
+Build it on the oldest Linux release you plan to support to keep the host
+glibc requirements low. The packager fetches pinned AppImage tools unless
+`APPIMAGETOOL` and `APPIMAGE_RUNTIME` point to local files.
+
+Install the generated `.deb` with `sudo apt install ./path/to/package.deb`,
+using its actual path. Make the AppImage executable with `chmod +x` and
+run it directly. If FUSE is unavailable, use `--appimage-extract-and-run`.
+
+On 64-bit Windows 10 or 11, run the build script in PowerShell from the project root.
+
+```powershell
+.\build_Windows.ps1
+```
+
+The script uses WinGet to install MSYS2 or Inno Setup if missing, then uses
+MSYS2 to install missing UCRT64 build packages. Use `-MsysRoot` or
+`-InnoCompiler` for non-default installation paths.
+The script builds a native Windows executable with bundled GTK files, then
+uses Inno Setup to create a per-user installer in `installers/`.
+
+The installer adds **Open with TarboEdit** to File Explorer’s right-click menu
+for files. On Windows 11, look under **Show more options**. The entry uses the
+TarboEdit icon and is removed at uninstall. Your default apps stay as set.
+
+## Editing
+
+Drop files from the file manager onto TarboEdit. An untouched Untitled tab
+opens the first file, and any additional files open in their own tabs. If
+the current tab has a document or edit history, choose whether to open the
+dropped files in new tabs, replace the current contents, insert at the cursor,
+insert at the top or bottom, or cancel. Already-open files are selected when
+you choose **Open in new tab**. When inserting or replacing, a multi-file drop
+joins the files in drop order without adding separators. The edit keeps the
+current file and encoding and can be undone in one step.
+
+The toolbar’s **File** menu contains New, Open, Recent, Save, Save As, and
+Exit. Recent remembers the last ten distinct files opened across restarts.
+
+Drag tabs to reorder them. Closing a changed tab or quitting prompts you to
+save your work.
+
+New files use UTF-8, which includes ASCII. The editor preserves UTF-8 BOMs and
+BOM-marked UTF-16 and UTF-32 byte order when saving an existing file. It reports
+an error for invalid input and files containing NUL characters. File opens
+and combined drops have a 32 MiB input and decoded-text limit. Use **Cancel**
+in the read dialog to stop waiting for a file.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+N | New tab |
+| Ctrl+O | Open files |
+| Ctrl+S | Save |
+| Ctrl+Shift+S | Save as |
+| Ctrl+W | Close tab |
+| Ctrl+Shift+T | Reopen the last closed saved tab |
+| Ctrl+F | Find |
+| Ctrl+H | Replace |
+| Ctrl+G | Go to line |
+| Ctrl+/ | Toggle line comment |
+| F5–F9 | Run assigned shell commands |
+| F11 | Toggle fullscreen |
+| Ctrl+0 | Reset editor zoom to 100% |
+| Ctrl+Shift+F11 | Show or hide the toolbar |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+Q | Quit |
+
+## Find and replace
+
+Use normal, extended (escaped characters), or regular-expression search.
+Options include case matching, whole words, backward direction, wraparound,
+selection scope, and whether a regex dot matches newlines. Count matches,
+jump to a result in the current tab or any open tab, or replace matches in
+one or all open tabs. Bulk changes can be undone in each edited tab.
+Regular expressions use GLib's PCRE-style syntax. Common replacement
+references such as `$1`, `${name}`, and `\1` are supported. **Find All**
+displays the first 1,000 results and reports the full count. Replacements
+are checked against a 32 MiB operation budget before edits begin.
+
+**Help → About** opens the program information, with the full license
+available from its **License** button.
+
+## Line operations and folding
+
+The toolbar’s **Edit** menu groups Undo and Redo, clipboard commands, Find,
+Replace, Go to Line, line cleanup and line endings, sorting, and folding. **Paste Plain** takes
+only text from the clipboard. Menus show keyboard shortcuts beside the commands.
+
+**Line Operations** removes empty lines, whitespace-only lines or exact
+duplicates, trims trailing spaces and tabs, and sorts lines in either
+direction. It works on the selected lines or, with no selection, the current
+tab. The first copy of each duplicate is retained.
+
+**Go to Line…** takes a one-based line number. The status bar shows the
+document's line endings. Use its menu or **Edit** to convert the
+whole tab to LF or CRLF. Text changes from either menu group are undoable.
+
+Enable **Foldable** on a multiline delimiter in the Language Profile Editor.
+Click its gutter arrow to collapse or expand the interior. The opening and
+closing lines stay visible. Use **Edit → Fold All** or **Unfold All** for
+the current tab. The updated Turbo Pascal and ca65 examples include foldable
+rules. For existing copies of these profiles, either enable **Foldable** on
+the corresponding rules or load the updated example.
+
+## Appearance
+
+Open **View** on the toolbar to change light or dark mode, show or hide
+window buttons, move them to either side, set header background and text
+colours, or toggle the toolbar, status bar, and line numbers. Changes apply
+immediately. **F11** toggles full screen. **Ctrl+Shift+F11** shows or hides the
+toolbar, and the title bar displays the restore shortcut while the toolbar is
+hidden. The rightmost toolbar selector changes the editor's syntax
+colour scheme. **Follow appearance**
+uses the default scheme for the current light or dark mode.
+
+**View → Word Wrap** applies to the current tab. The menu checkmark follows
+the active tab, and new tabs start with wrapping off. **View → Show Whitespace**
+also applies per tab and marks spaces, tabs, and line breaks.
+
+Use **View → Zoom** for **50%**, **75%**, **100%**, **125%**, or **150%**.
+Hold **Ctrl** while scrolling over the editor to step through these levels.
+Press **Ctrl+0** to reset to **100%**. **Ctrl+keypad 0** also works with Num
+Lock on.
+Zoom applies to all document tabs during the current run.
+
+Choose **View → Editor Font → Mode 7** to use the font adapted from
+BeebEmMint's Teletext bitmap. TarboEdit maps UK Teletext symbols to their
+Unicode counterparts and supplies the full printable ASCII set for editing
+code. The choice applies to all tabs and is saved. **Default Monospace**
+switches back, and GTK can fall back to other fonts for characters outside
+the bundled face's coverage.
+
+The checked-in TrueType font is built from the [source bitmap](assets/Teletext.fnt).
+To regenerate it, run `python3 tools/build_mode7_font.py` with fontTools
+installed. Regeneration is optional. The editor and installer builds use the
+checked-in font directly.
+
+## File changes, reopening, and recovery
+
+When an open file changes on disk, its tab shows **Reload**, **Save a Copy…**,
+and **Keep Editing**. Reloading a tab with unsaved edits asks before
+discarding them. Right-click a saved tab and choose **Open Containing Folder**
+to open its parent directory.
+
+**File → Reopen Closed Tab** (Ctrl+Shift+T) reopens the last closed saved tab
+and restores its cursor and display settings. **File → Restore Previous
+Session** restores saved tabs from the last normal exit. After an interrupted
+run, TarboEdit offers to restore its latest checkpoint, including unsaved edits.
+Checkpoints are written in the private TarboEdit configuration directory after
+editing or switching tabs. Recovery can miss the last few seconds of edits.
+Unsaved text is limited to 32 MiB per tab and 64 MiB per checkpoint, and
+sessions record up to 256 tabs.
+
+## Indentation and comments
+
+Use **Edit → Indent Lines** or **Unindent Lines** on the current line or
+selection. **Tab** and **Shift+Tab** indent and unindent selected lines in the
+editor. Custom language profiles can set **Tab width** (1–32) and **Indent
+with** (tabs or spaces). The defaults are four columns and tabs.
+
+**Edit → Toggle Line Comment** (Ctrl+/) uses the active language's line
+comment marker. When all nonblank selected lines are commented, it uncomments
+them. Otherwise it adds a comment marker to each nonblank selected line.
+
+## Choosing a language
+
+Each tab keeps its own language selection. The tab title includes the active
+language in parentheses, and hovering over a saved tab shows its full path.
+In **Automatic** mode, the toolbar also shows the detected language when one
+is available.
+
+The toolbar's language menu shows **Automatic**, your five most recently
+selected languages, and **Select a Language…**. The chooser groups languages
+by name, from **0-9** through **W-Z**. Its search matches names and language
+IDs across every group. Select **Plain text** in the chooser to disable
+highlighting for that tab.
+
+## Language Profile Editor
+
+Choose **Languages → Language Profile Editor** to create or edit a TarboEdit
+profile. Changes take effect when you save. Open a matching file with
+**Automatic** selected, or pick your profile from the language list.
+
+| Tab | Rules |
+| --- | --- |
+| General | Semicolon-separated filename patterns, case sensitivity, simple keywords, comment markers, string quotes, numbers, and two operator sets |
+| Keyword groups | Add named groups as needed. Separate literal keywords with spaces. Prefix mode also styles the rest of a matching identifier. |
+| Delimiters | Add named ranges with literal start, end, and optional escape markers. Set a range to end on the same line or continue across lines. Match whole identifiers, style the markers alone, and enable nesting or highlighting by category. |
+
+The first operator set matches next to other text. The second requires
+whitespace or a document boundary on either side. The optional number regular
+expression replaces the default decimal rule. For example, `(?i)\b0x[0-9a-f]+\b|\b[0-9]+(?:\.[0-9]+)?\b`
+highlights hexadecimal and decimal numbers.
+
+Enable **Use custom colours with Follow appearance** on the General tab and
+choose **Follow appearance** in the toolbar. Each named keyword group and
+delimiter can set foreground, background, bold, italic, and underline
+independently. For example, add a delimiter with start `<code>` and end
+`</code>`, then enable keyword and string highlighting inside the section.
+
+### Load a profile file
+
+Open **Languages → Language Profile Editor → Load Profile…** and choose a native
+TarboEdit `.ini` profile. The editor opens its fields and rules. **Save Copy**
+adds the edited profile to your profile list. Select that saved profile from
+the list to edit it in place later. The source file stays intact.
+
+The repository includes two ready-to-load profiles and matching test files.
+
+| Profile | Test file |
+| --- | --- |
+| [Turbo Pascal](examples/turbo-pascal.ini) | [pascalcheck.pas](examples/pascalcheck.pas) |
+| [65C02 assembly for ca65](examples/65c02-ca65.ini) | [65c02-demo.s](examples/65c02-demo.s) |
+
+For Turbo Pascal, load the profile and open the test file.
+Choose **Turbo Pascal** in the language selector to use the sample if your
+installation also offers a built-in Pascal profile. Keep the scheme on
+**Follow appearance** to see the sample colours. The program exercises both
+comment styles, compiler directives, apostrophes in strings, case-insensitive
+keywords, character codes, ranges, and decimal and hexadecimal numbers.
+Its nested `BEGIN` / `END` blocks highlight their markers while retaining
+ordinary syntax highlighting inside.
+Its expected output is:
+
+```text
+It's working.
+Total: 20  Mean: 5.00
+$00FF = 255
+```
+
+### Profile format and compatibility
+
+TarboEdit saves its own versioned INI profiles in the configuration
+directory's `profiles/` subfolder. Named rules have stable IDs. GtkSourceView
+language and scheme XML are generated at runtime. Existing TarboEdit profiles
+and hand-written GtkSourceView files continue to load.
+
+The editor covers core syntax highlighting rules. Notepad++ UDL conversion,
+UDL-specific folding rules, multi-part keywords, its exact comment placement
+and continuation rules, its number-field matching semantics, and per-group
+nesting controls are still pending. A future converter can target the native
+format and report rules that require manual translation.
+
+## Custom language profiles in XML
+
+The first toolbar selector applies a language profile per tab. **Automatic**
+matches the filename against installed profiles. **Plain text** turns off syntax
+highlighting for the tab. Built-in profiles include languages such as C, CMake,
+Python and Shell.
+
+Select **Languages → Open Profiles Folder** to find the configuration
+directory. Its default location is `~/.config/tarboedit/`, or
+`$XDG_CONFIG_HOME/tarboedit/` when that variable is set.
+
+Put custom language XML in `language-specs/` and colour schemes in `styles/`
+inside the configuration directory. Choose **Languages → Reload Language and Colour Profiles**
+to apply them. The language file defines syntax rules and the scheme sets
+colours and font emphasis.
+
+Use unique IDs for new profiles and schemes. The language ID must match its root
+context ID, and styles in the scheme use the form `language-id:style-id`.
+TarboEdit uses GtkSourceView 4 version 2 language files and version 1 style
+schemes. To migrate a Notepad++ User Defined Language, recreate its extensions,
+keyword groups, delimiters, and styles in these formats. Direct UDL XML import
+is unavailable.
+
+## Shell commands
+
+Open **Tools → Configure Shell Commands…** to assign a multiline command
+sequence to each of **F5–F9**. Commands run through Bash on Linux and
+`cmd.exe` on Windows. **Apply** saves the assignments for this machine.
+**Export** saves the drafts in a shareable INI file and **Import** loads them
+into the dialog for review. Importing does not apply or run the commands.
+
+Press the assigned function key or choose its **Tools** menu entry to run it.
+An unassigned key opens its configuration tab. Commands run in the active
+file's directory, or in your home directory for an untitled tab. The shell
+receives the file path as `TARBOEDIT_FILE` and the working directory as
+`TARBOEDIT_DIR`. Save any changes first if the commands need the latest file
+contents. TarboEdit displays the exit status and the first 256 KiB of combined
+output. **Stop** terminates the shell. Programs it started separately may
+continue running.
+
+## License
+
+Copyright (C) 2026 mjd. TarboEdit is licensed under the **GNU General Public
+License, version 3 or later**, with additional attribution and origin terms.
+See [License.txt](License.txt) for the full notice and license and
+[Mode7.txt](assets/Mode7.txt) for the bundled font’s source and attribution.

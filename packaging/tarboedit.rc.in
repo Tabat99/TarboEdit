@@ -1,0 +1,3 @@
+// Embed the application icon in the Windows executable using a CMake-resolved path.
+
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/packaging/tarboedit.ico"

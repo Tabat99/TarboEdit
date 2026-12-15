@@ -1,0 +1,16 @@
+#!/bin/sh
+# Launch the AppImage with its bundled libraries, data, and relocated image-loader cache.
+set -eu
+
+appdir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# Pixbuf's loader cache uses absolute paths. Resolve them after mounting.
+cache="$(mktemp "${TMPDIR:-/tmp}/tarboedit-pixbuf.XXXXXXXX")"
+trap 'rm -f -- "$cache"' EXIT
+relocation="$(printf '%s' "$appdir" | sed 's/[\\&|]/\\&/g')"
+sed "s|@APPDIR@|$relocation|g" "$appdir/usr/lib/pixbuf-loaders.cache" > "$cache"
+export GDK_PIXBUF_MODULE_FILE="$cache"
+
+"$appdir/usr/bin/tarboedit" "$@"

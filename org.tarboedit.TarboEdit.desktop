@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TarboEdit
+Comment=Edit text and source files
+Exec=tarboedit %F
+Icon=tarboedit
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language id="tarbo-recipe" name="Recipe" version="2.0" section="Other">
+  <metadata>
+    <property name="globs">*.recipe</property>
+    <property name="line-comment-start">#</property>
+  </metadata>
+  <styles>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="keyword" name="Keyword" map-to="def:keyword"/>
+    <style id="number" name="Number" map-to="def:decimal"/>
+  </styles>
+  <definitions>
+    <context id="line-comment" style-ref="comment" end-at-line-end="true" class="comment">
+      <start>#</start>
+    </context>
+    <context id="quoted-string" style-ref="string" end-at-line-end="true" class="string">
+      <start>"</start>
+      <end>"</end>
+      <include><context ref="def:escape"/></include>
+    </context>
+    <context id="commands" style-ref="keyword">
+      <keyword>ingredient</keyword>
+      <keyword>mix</keyword>
+      <keyword>bake</keyword>
+    </context>
+    <context id="quantity" style-ref="number">
+      <match>\b[0-9]+(?:\.[0-9]+)?\b</match>
+    </context>
+    <context id="tarbo-recipe">
+      <include>
+        <context ref="line-comment"/>
+        <context ref="quoted-string"/>
+        <context ref="commands"/>
+        <context ref="quantity"/>
+      </include>
+    </context>
+  </definitions>
+</language>

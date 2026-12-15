@@ -1,0 +1,5 @@
+# A sample for the Recipe language profile
+ingredient 250 "farine"
+ingredient 2 "œufs"
+mix "jusqu’à obtenir une pâte lisse"
+bake 25

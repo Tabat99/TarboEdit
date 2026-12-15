@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<style-scheme id="tarbo-recipe-dark" name="Recipe Dark" version="1.0" parent-scheme="oblivion">
+  <style name="tarbo-recipe:comment" foreground="#a8b4c5" italic="true"/>
+  <style name="tarbo-recipe:string" foreground="#9ed79c"/>
+  <style name="tarbo-recipe:keyword" foreground="#ffc780" bold="true"/>
+  <style name="tarbo-recipe:number" foreground="#b8baff"/>
+</style-scheme>
