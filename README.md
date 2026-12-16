@@ -5,6 +5,8 @@ and **64-bit Windows 10 and 11**. It is written in C and built with CMake,
 GTK 3, and GtkSourceView 4. On Linux it uses GTK's X11 or Wayland backend
 for the current desktop session. Dark mode is enabled by default.
 
+<a href="TarboEdit01.png"><img src="TarboEdit01.png" alt="Main TarboEdit window" width="760"></a>
+
 [Build and run](#build-and-run) · [Build installers](#build-installers) ·
 [Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
 [License](#license)
