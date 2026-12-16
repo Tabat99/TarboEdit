@@ -3,24 +3,10 @@
  * embedded by CMake. The cat is a small transparent still image.
  */
 
+#include "dialog-chrome.h"
 #include "about.h"
 
 #define RESOURCE_ROOT "/org/tarboedit/TarboEdit"
-
-/*
- * Give a secondary dialog the same themed header and close control as the
- * editor.
- */
-static void theme_dialog(GtkWidget *dialog)
-{
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
-    GtkWidget *header = gtk_header_bar_new();
-    gtk_style_context_add_class(gtk_widget_get_style_context(header), "tarbo-header");
-    gtk_header_bar_set_title(GTK_HEADER_BAR(header), gtk_window_get_title(GTK_WINDOW(dialog)));
-    gtk_header_bar_set_has_subtitle(GTK_HEADER_BAR(header), FALSE);
-    gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
-    gtk_window_set_titlebar(GTK_WINDOW(dialog), header);
-}
 
 /* Apply the same compact OK button sizing in both dialogs. */
 static void compact_ok_button(GtkDialog *dialog)
@@ -41,7 +27,7 @@ void show_license_dialog(GtkWindow *parent)
 {
     GtkWidget *dialog = gtk_dialog_new_with_buttons("License", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_OK", GTK_RESPONSE_OK, NULL);
-    theme_dialog(dialog);
+    style_dialog(dialog);
     gtk_window_set_default_size(GTK_WINDOW(dialog), 490, 580);
 
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
@@ -73,7 +59,7 @@ void show_about_dialog(GtkWindow *parent)
     GtkWidget *dialog = gtk_dialog_new_with_buttons("About " TARBOEDIT_NAME, parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_OK", GTK_RESPONSE_OK, NULL);
-    theme_dialog(dialog);
+    style_dialog(dialog);
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_column_spacing(GTK_GRID(grid), 20);
     gtk_widget_set_margin_top(grid, 16);

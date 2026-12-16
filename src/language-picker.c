@@ -4,6 +4,7 @@
  * Unicode-aware search over names and IDs.
  */
 
+#include "dialog-chrome.h"
 #include "language-picker.h"
 
 #define RECENT_LIMIT 5
@@ -309,8 +310,9 @@ char *language_picker_choose(GtkWindow *parent, GtkSourceLanguageManager *manage
     chooser.dialog = GTK_DIALOG(gtk_dialog_new_with_buttons("Select a Language", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Cancel", GTK_RESPONSE_CANCEL, "_Select", GTK_RESPONSE_ACCEPT, NULL));
+    style_dialog(GTK_WIDGET(chooser.dialog));
     GtkWidget *dialog = GTK_WIDGET(chooser.dialog);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+
     gtk_window_set_default_size(GTK_WINDOW(dialog), 600, 470);
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_container_set_border_width(GTK_CONTAINER(content), 12);

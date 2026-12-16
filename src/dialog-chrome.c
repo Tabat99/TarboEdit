@@ -1,0 +1,26 @@
+/* Apply the main window's header CSS and layout to application dialogs. */
+#include "dialog-chrome.h"
+#include "about.h"
+
+void style_dialog(GtkWidget *dialog)
+{
+    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+    GtkWindow *window = GTK_WINDOW(dialog);
+    const char *title = gtk_window_get_title(window);
+    if (!title || !*title)
+        gtk_window_set_title(window, TARBOEDIT_NAME);
+    GtkWidget *header = gtk_window_get_titlebar(window);
+    if (!header) {
+        header = gtk_header_bar_new();
+        gtk_window_set_titlebar(window, header);
+    }
+    if (!GTK_IS_HEADER_BAR(header))
+        return;
+
+    gtk_style_context_add_class(gtk_widget_get_style_context(header), "tarbo-header");
+    gtk_header_bar_set_has_subtitle(GTK_HEADER_BAR(header), FALSE);
+    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(header), ":close");
+    gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
+    g_object_bind_property(dialog, "title", header, "title", G_BINDING_SYNC_CREATE);
+    gtk_widget_show(header);
+}

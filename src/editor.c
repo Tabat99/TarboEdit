@@ -16,7 +16,11 @@
 #include <pango/pangofc-fontmap.h>
 #endif
 
+#ifdef TARBOEDIT_LINUX_DEFAULTS
+#include "file-defaults.h"
+#endif
 #include "about.h"
+#include "dialog-chrome.h"
 #include "folding.h"
 #include "hover-menu.h"
 #include "line-ops.h"
@@ -290,6 +294,7 @@ static void show_error(Editor *editor, const char *title, const char *detail)
 {
     GtkWidget *dialog = gtk_message_dialog_new(window(editor), GTK_DIALOG_MODAL |
         GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", title);
+    style_dialog(dialog);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", detail);
     gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
@@ -372,7 +377,11 @@ static void apply_scheme(Document *doc)
             scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, profile_scheme);
         }
         if (!scheme)
-            scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, dark ? "tarbo-dark-grey" : "classic");
+            scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes,
+                dark ? APPEARANCE_DARK : APPEARANCE_LIGHT);
+        if (!scheme)
+            scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes,
+                dark ? "tarbo-dark-grey" : "classic");
     }
     if (!scheme)
         scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, "oblivion");
@@ -569,6 +578,62 @@ static void select_document(Document *doc)
     gtk_widget_grab_focus(GTK_WIDGET(doc->view));
 }
 
+/* Capture the destination revision before asking permission to overwrite it. */
+static gboolean confirm_save_target(Editor *editor, GFile *file, char **etag, gboolean *create)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInfo) info = g_file_query_info(file,
+        G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_ETAG_VALUE,
+        G_FILE_QUERY_INFO_NONE, NULL, &error);
+    if (!info) {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+            *create = TRUE;
+            return TRUE;
+        }
+        show_error(editor, "Could not check destination", error->message);
+        return FALSE;
+    }
+
+    const char *revision = g_file_info_get_etag(info);
+    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR || !revision || !*revision) {
+        show_error(editor, "Could not verify destination",
+                   "Choose a new filename or an existing regular file with a verifiable revision.");
+        return FALSE;
+    }
+    *etag = g_strdup(revision);
+    g_autofree char *name = g_file_get_parse_name(file);
+    GtkWidget *dialog = gtk_message_dialog_new(window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING,
+        GTK_BUTTONS_NONE, "Replace “%s”?", name);
+    style_dialog(dialog);
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL,
+                           "_Replace", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    return response == GTK_RESPONSE_ACCEPT && editor->window;
+}
+
+/* Create a new destination exclusively, or replace only the approved revision. */
+static gboolean write_save_target(GFile *target, const char *data, gsize length,
+                                  const char *expected_etag, gboolean create,
+                                  char **new_etag, GError **error)
+{
+    if (!create)
+        return g_file_replace_contents(target, data ? data : "", length, expected_etag,
+                                       FALSE, G_FILE_CREATE_NONE, new_etag, NULL, error);
+
+    g_autoptr(GFileOutputStream) stream = g_file_create(target, G_FILE_CREATE_NONE, NULL, error);
+    if (!stream)
+        return FALSE;
+    GOutputStream *output = G_OUTPUT_STREAM(stream);
+    if (!g_output_stream_write_all(output, data ? data : "", length, NULL, NULL, error) ||
+        !g_output_stream_close(output, NULL, error))
+        return FALSE;
+    *new_etag = g_file_output_stream_get_etag(stream);
+    return TRUE;
+}
+
 /*
  * Write the buffer in its original encoding, using a chooser when a new path
  * is needed.
@@ -577,11 +642,12 @@ static gboolean save_document_to(Document *doc, gboolean save_as, gboolean copy)
 {
     Editor *editor = doc->editor;
     g_autoptr(GFile) target = doc->file ? g_object_ref(doc->file) : NULL;
-    if (save_as || !target) {
+    gboolean chose_target = save_as || !target;
+    if (chose_target) {
         GtkWidget *dialog = gtk_file_chooser_dialog_new(copy ? "Save a copy" : "Save document", window(editor),
             GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+        style_dialog(dialog);
         GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
-        gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
         if (target)
             gtk_file_chooser_set_file(chooser, target, NULL);
         else
@@ -608,6 +674,25 @@ static gboolean save_document_to(Document *doc, gboolean save_as, gboolean copy)
         return FALSE;
     }
 
+    g_autofree char *expected_etag = NULL;
+    gboolean create = FALSE;
+    if (chose_target) {
+        g_autoptr(GtkWidget) page = g_object_ref(doc->page);
+        if (!confirm_save_target(editor, target, &expected_etag, &create) ||
+            gtk_notebook_page_num(editor->notebook, page) < 0)
+            return FALSE;
+        if (existing == doc && doc->etag && g_strcmp0(expected_etag, doc->etag) != 0) {
+            show_error(editor, "The file changed on disk",
+                       "Use Save As to save your edits to a different file.");
+            return FALSE;
+        }
+        existing = find_document(editor, target);
+        if (existing && existing != doc) {
+            show_error(editor, "Could not save document", "That file is already open in another tab.");
+            return FALSE;
+        }
+    }
+
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
     GtkTextIter start, end;
     gtk_text_buffer_get_bounds(buffer, &start, &end);
@@ -618,12 +703,8 @@ static gboolean save_document_to(Document *doc, gboolean save_as, gboolean copy)
     if (bytes) {
         gsize length;
         const char *data = g_bytes_get_data(bytes, &length);
-        /*
-         * The ETag guards a normal save against changes made by another
-         * program since the file was opened.
-         */
-        if (g_file_replace_contents(target, data ? data : "", length, existing ? doc->etag : NULL,
-                                    FALSE, G_FILE_CREATE_NONE, &etag, NULL, &error)) {
+        if (write_save_target(target, data, length, chose_target ? expected_etag : doc->etag,
+                              create, &etag, &error)) {
             if (copy) {
                 g_free(etag);
                 return TRUE;
@@ -642,7 +723,9 @@ static gboolean save_document_to(Document *doc, gboolean save_as, gboolean copy)
     }
 
     const char *detail = error->message;
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS) && create)
+        detail = "A file appeared at that location. Choose another filename or run Save As again.";
+    else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
         detail = "The file changed on disk. Use Save As to save your edits to a different file.";
     show_error(editor, "Could not save document", detail);
     return FALSE;
@@ -667,6 +750,7 @@ static gboolean confirm_close(Document *doc)
     GtkWidget *dialog = gtk_message_dialog_new(window(doc->editor), GTK_DIALOG_MODAL |
         GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
         "Save changes to “%s”?", name);
+    style_dialog(dialog);
     gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Discard", GTK_RESPONSE_REJECT,
         "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
@@ -1030,6 +1114,7 @@ static char *read_file_with_cancel(Editor *editor, GFile *file, gsize limit,
     GtkWidget *dialog = gtk_message_dialog_new(window(editor),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_INFO, GTK_BUTTONS_CANCEL, "Reading file…");
+    style_dialog(dialog);
     g_autoptr(GtkWidget) dialog_ref_owner = g_object_ref_sink(dialog);
     g_autofree char *name = g_file_get_parse_name(file);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", name);
@@ -1158,6 +1243,7 @@ static void reload_document(Document *doc, TextEncoding requested)
     if (document_modified(doc)) {
         GtkWidget *dialog = gtk_message_dialog_new(window(editor), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
             GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "Reload and discard unsaved edits?");
+        style_dialog(dialog);
         gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Reload", GTK_RESPONSE_ACCEPT, NULL);
         gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
         int answer = gtk_dialog_run(GTK_DIALOG(dialog));
@@ -1221,6 +1307,7 @@ static gboolean choose_encoding(Editor *editor, const char *title, const char *d
     GtkWidget *dialog = gtk_dialog_new_with_buttons(title, window(editor),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_ACCEPT, NULL);
+    style_dialog(dialog);
     GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(content), 12);
     GtkWidget *label = gtk_label_new(detail);
@@ -1621,6 +1708,7 @@ static void offer_crash_recovery(Editor *editor)
     if (session && g_key_file_get_integer(session, "Session", "Count", NULL) > 0) {
         GtkWidget *dialog = gtk_message_dialog_new(window(editor), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
             GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Restore the previous working session?");
+        style_dialog(dialog);
         gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s",
             g_key_file_get_boolean(session, "Session", "OmittedEdits", NULL) ?
               "The last checkpoint exceeded the recovery budget. Some unsaved text could not be kept." :
@@ -1684,6 +1772,7 @@ static void choose_files(Editor *editor)
 {
     GtkWidget *dialog = gtk_file_chooser_dialog_new("Open documents", window(editor),
         GTK_FILE_CHOOSER_ACTION_OPEN, "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
+    style_dialog(dialog);
     GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
     gtk_file_chooser_set_select_multiple(chooser, TRUE);
     GSList *files = NULL;
@@ -1726,8 +1815,9 @@ static int ask_drop_action(Editor *editor, Document *doc, guint file_count)
     };
 
     GtkWidget *dialog = gtk_dialog_new_with_buttons("Dropped Files", window(editor),
-        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_Cancel", GTK_RESPONSE_CANCEL, NULL);
+    style_dialog(dialog);
     gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-drop-dialog");
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_container_set_border_width(GTK_CONTAINER(box), 16);
@@ -2016,6 +2106,94 @@ static void write_bundled_schemes(const char *directory)
     }
 }
 
+/* Store the pair in dark-mode order so light mode can reverse it. */
+static const struct {
+    const char *name, *background, *text;
+} editor_palettes[] = {
+    {"Soft Grey", "#555555", "#f2f2f2"},
+    {"Charcoal", "#262626", "#dedede"},
+    {"Near Black", "#121212", "#cccccc"},
+    {"Black & White", "#000000", "#ffffff"},
+};
+
+enum { EDITOR_PALETTE_DEFAULT = 1 };
+
+static const char *const editor_colour_keys[2][2] = {
+    {"EditorBackgroundLight", "EditorTextLight"},
+    {"EditorBackgroundDark", "EditorTextDark"},
+};
+
+/* Resolve one preset into opaque background and text colours. */
+static void palette_colours(int index, gboolean dark, GdkRGBA colours[2])
+{
+    gdk_rgba_parse(&colours[0], dark ? editor_palettes[index].background : editor_palettes[index].text);
+    gdk_rgba_parse(&colours[1], dark ? editor_palettes[index].text : editor_palettes[index].background);
+}
+
+/* Read the saved overrides, falling back to the Charcoal preset. */
+static void read_editor_colours(GKeyFile *preferences, gboolean dark, GdkRGBA colours[2])
+{
+    palette_colours(EDITOR_PALETTE_DEFAULT, dark, colours);
+    for (guint i = 0; i < 2; ++i) {
+        g_autofree char *value = g_key_file_get_string(preferences, "Appearance", editor_colour_keys[dark][i], NULL);
+        GdkRGBA parsed;
+        if (value && gdk_rgba_parse(&parsed, value)) {
+            parsed.alpha = 1.0;
+            colours[i] = parsed;
+        }
+    }
+}
+
+/* Format a colour for GtkSourceView scheme XML. */
+static char *rgb_hex(const GdkRGBA *rgba)
+{
+    return g_strdup_printf("#%02x%02x%02x", (unsigned)(rgba->red * 255 + 0.5),
+        (unsigned)(rgba->green * 255 + 0.5), (unsigned)(rgba->blue * 255 + 0.5));
+}
+
+/* Use the same selection colours in the generated scheme and its preview. */
+static const char *selection_background(gboolean dark)
+{
+    return dark ? "#364c66" : "#25486d";
+}
+
+/* Write appearance variants inheriting the editor's syntax styles. */
+static gboolean write_appearance_schemes(Editor *editor, GError **error)
+{
+    if (!editor->generated_profiles) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The temporary style directory is unavailable.");
+        return FALSE;
+    }
+    for (gboolean dark = FALSE; dark <= TRUE; ++dark) {
+        GdkRGBA colours[2];
+        read_editor_colours(editor->preferences, dark, colours);
+        const char *id = dark ? APPEARANCE_DARK : APPEARANCE_LIGHT;
+        g_autofree char *filename = g_strconcat(id, ".xml", NULL);
+        g_autofree char *path = g_build_filename(editor->generated_profiles, filename, NULL);
+        g_autofree char *background = rgb_hex(&colours[0]);
+        g_autofree char *text = rgb_hex(&colours[1]);
+        GdkRGBA current = {
+            .red = 0.94 * colours[0].red + 0.06 * colours[1].red,
+            .green = 0.94 * colours[0].green + 0.06 * colours[1].green,
+            .blue = 0.94 * colours[0].blue + 0.06 * colours[1].blue,
+            .alpha = 1.0,
+        };
+        g_autofree char *line = rgb_hex(&current);
+        g_autofree char *xml = g_strdup_printf(
+            "<style-scheme id=\"%s\" name=\"Follow appearance\" version=\"1.0\" parent-scheme=\"%s\">"
+            "<style name=\"text\" foreground=\"%s\" background=\"%s\"/>"
+            "<style name=\"cursor\" foreground=\"%s\"/>"
+            "<style name=\"current-line\" background=\"%s\"/>"
+            "<style name=\"selection\" foreground=\"#ffffff\" background=\"%s\"/>"
+            "<style name=\"selection-unfocused\" use-style=\"selection\"/>"
+            "</style-scheme>", id, dark ? "tarbo-dark-grey" : "classic", text, background,
+            text, line, selection_background(dark));
+        if (!g_file_set_contents(path, xml, -1, error))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 /*
  * Regenerate custom profiles, rebuild the language manager, and refresh open
  * tabs.
@@ -2025,6 +2203,9 @@ static void reload_profiles(Editor *editor)
     if (editor->generated_profiles) {
         profile_generate_all(editor->config_dir, editor->generated_profiles);
         write_bundled_schemes(editor->generated_profiles);
+        g_autoptr(GError) error = NULL;
+        if (!write_appearance_schemes(editor, &error))
+            g_warning("Could not prepare editor colours: %s", error->message);
     }
     g_clear_object(&editor->languages);
     editor->languages = gtk_source_language_manager_new();
@@ -2045,7 +2226,8 @@ static void reload_profiles(Editor *editor)
     gtk_combo_box_text_append(editor->scheme_picker, "", "Follow appearance");
     const char *const *ids = gtk_source_style_scheme_manager_get_scheme_ids(editor->schemes);
     for (guint i = 0; ids && ids[i]; ++i) {
-        if (g_str_has_prefix(ids[i], PROFILE_PREFIX))
+        if (g_str_has_prefix(ids[i], PROFILE_PREFIX) ||
+            g_str_equal(ids[i], APPEARANCE_LIGHT) || g_str_equal(ids[i], APPEARANCE_DARK))
             continue;
         GtkSourceStyleScheme *scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes, ids[i]);
         gtk_combo_box_text_append(editor->scheme_picker, ids[i], gtk_source_style_scheme_get_name(scheme));
@@ -2070,6 +2252,13 @@ static void apply_chrome(Editor *editor, gboolean dark)
     const char *control = dark ? "#363c46" : "#ffffff";
     const char *hover = dark ? "#454d5a" : "#d8e2f2";
     const char *stroke = dark ? "#505967" : "#aeb8c7";
+    g_autofree char *frame_value = g_key_file_get_string(editor->preferences, "Appearance",
+        dark ? "EditorOutlineDark" : "EditorOutlineLight", NULL);
+    /* Accept only a six-digit RGB value before inserting it into GTK CSS. */
+    g_autofree char *editor_frame = frame_value && strlen(frame_value) == 6 &&
+        strspn(frame_value, "0123456789abcdefABCDEF") == 6
+        ? g_strconcat("#", frame_value, NULL)
+        : g_strdup(dark ? "#41464d" : "#aeb8c7");
     const char *text = dark ? "#f1f3f6" : "#202733";
     GdkRGBA background, foreground;
     g_autofree char *background_value = g_key_file_get_string(
@@ -2089,6 +2278,7 @@ static void apply_chrome(Editor *editor, gboolean dark)
         "@define-color tarbo_control %s;"
         "@define-color tarbo_hover %s;"
         "@define-color tarbo_stroke %s;"
+        "@define-color tarbo_editor_frame %s;"
         "@define-color tarbo_text %s;"
         "@define-color tarbo_header_bg %s;"
         "@define-color tarbo_header_fg %s;"
@@ -2103,7 +2293,7 @@ static void apply_chrome(Editor *editor, gboolean dark)
         "}"
         "headerbar.tarbo-header { min-height: 26px; padding: 0 6px; }"
         "headerbar.tarbo-header .title { font-weight: bold; margin: 0; padding: 0; }"
-        "headerbar.tarbo-header button.titlebutton {"
+        "headerbar.tarbo-header button {"
         "  min-height: 18px; min-width: 18px; padding: 1px 3px; margin: 0;"
         "}"
         "headerbar.tarbo-header label, headerbar.tarbo-header button {"
@@ -2130,6 +2320,12 @@ static void apply_chrome(Editor *editor, gboolean dark)
         "popover.tarbo-hover-menu button.tarbo-hover-row:disabled { opacity: 0.5; }"
         "popover.tarbo-hover-menu button.tarbo-hover-row { min-height: 0; padding: 3px 8px; margin: 0; }"
         ".tarbo-toolbar button:disabled, dialog button:disabled, menuitem:disabled { opacity: 0.6; }"
+        "notebook.tarbo-tabs > stack {"
+        "  border: 1px solid @tarbo_editor_frame; box-shadow: none;"
+        "}"
+        "scrolledwindow.tarbo-document-scroll, textview.tarbo-document {"
+        "  outline-color: @tarbo_editor_frame;"
+        "}"
         "notebook.tarbo-tabs > header {"
         "  background-image: none; background-color: @tarbo_surface; border-color: @tarbo_stroke;"
         "}"
@@ -2147,7 +2343,7 @@ static void apply_chrome(Editor *editor, gboolean dark)
         "  border-color: transparent; box-shadow: none; -gtk-icon-shadow: none;"
         "}"
         "notebook.tarbo-tabs > header tab button:hover { background-color: @tarbo_control; }",
-        surface, panel, control, hover, stroke, text, header_bg, header_fg);
+        surface, panel, control, hover, stroke, editor_frame, text, header_bg, header_fg);
     const char *profile_css =
         "window.tarbo-profile-dialog, window.tarbo-drop-dialog, .tarbo-profile-dialog .dialog-vbox,"
         ".tarbo-profile-dialog .dialog-action-area, .tarbo-profile-dialog notebook,"
@@ -2155,7 +2351,7 @@ static void apply_chrome(Editor *editor, gboolean dark)
         ".tarbo-profile-dialog viewport, .tarbo-profile-dialog grid, .tarbo-profile-dialog frame {"
         "  background-image: none; background-color: @tarbo_surface; color: @tarbo_text;"
         "}"
-        ".tarbo-profile-dialog headerbar:not(.tarbo-header), .tarbo-drop-dialog headerbar, .tarbo-profile-dialog notebook > header {"
+        ".tarbo-profile-dialog notebook > header {"
         "  background-image: none; background-color: @tarbo_panel; color: @tarbo_text;"
         "  border-color: @tarbo_stroke; box-shadow: none;"
         "}"
@@ -2180,6 +2376,8 @@ static void apply_chrome(Editor *editor, gboolean dark)
         ".tarbo-profile-dialog check:checked { background-color: @tarbo_hover; }"
         ".tarbo-profile-dialog entry:focus, .tarbo-profile-dialog button:focus,"
         ".tarbo-profile-dialog checkbutton:focus check { border-color: #6489bb; }"
+        ".tarbo-editor-colours button:not(.titlebutton) { min-height: 18px; padding: 2px 9px; }"
+        ".tarbo-editor-colours colorbutton colorswatch { min-height: 12px; }"
         ".tarbo-profile-dialog button:disabled, .tarbo-profile-dialog label:disabled { opacity: 0.6; }"
         ".tarbo-profile-dialog entry placeholder { color: alpha(@tarbo_text, 0.72); }"
         "textview.tarbo-license, textview.tarbo-license text { background-color: @tarbo_surface; color: @tarbo_text; }"
@@ -2324,9 +2522,10 @@ static void choose_header_colour(GSimpleAction *action, GVariant *parameter, gpo
     gboolean background = g_str_equal(key, "HeaderBackground");
     const char *title = background ? "Header Background" : "Header Text and Icons";
     GtkWidget *dialog = gtk_color_chooser_dialog_new(title, window(editor));
+    style_dialog(dialog);
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+
     g_autofree char *saved = g_key_file_get_string(editor->preferences, "Appearance", key, NULL);
     GdkRGBA colour;
     if (!saved || !gdk_rgba_parse(&colour, saved))
@@ -2343,6 +2542,201 @@ static void choose_header_colour(GSimpleAction *action, GVariant *parameter, gpo
         apply_appearance(editor);
         save_preferences(editor);
     }
+}
+
+typedef struct {
+    GtkComboBox *presets;
+    GtkColorChooser *pickers[2];
+    GtkCssProvider *preview_css;
+    gboolean dark;
+} EditorColourPage;
+
+/* Refresh the sample using the page's current colour choices. */
+static void update_colour_preview(EditorColourPage *page)
+{
+    GdkRGBA colours[2];
+    for (guint i = 0; i < 2; ++i)
+        gtk_color_chooser_get_rgba(page->pickers[i], &colours[i]);
+    g_autofree char *background = rgb_hex(&colours[0]);
+    g_autofree char *text = rgb_hex(&colours[1]);
+    g_autofree char *css = g_strdup_printf(
+        "textview.tarbo-colour-preview, textview.tarbo-colour-preview text {"
+        "background-image: none; background-color: %s; color: %s; }", background, text);
+    gtk_css_provider_load_from_data(page->preview_css, css, -1, NULL);
+}
+
+/* Apply the selected preset to both pickers. */
+static void colour_preset_changed(GtkComboBox *box, gpointer data)
+{
+    EditorColourPage *page = data;
+    int active = gtk_combo_box_get_active(box);
+    if (active > 0) {
+        GdkRGBA colours[2];
+        palette_colours(active - 1, page->dark, colours);
+        for (guint i = 0; i < 2; ++i)
+            gtk_color_chooser_set_rgba(page->pickers[i], &colours[i]);
+    }
+    update_colour_preview(page);
+}
+
+/* Mark a hand-picked pair as custom. */
+static void editor_colour_picked(GtkColorButton *button, gpointer data)
+{
+    (void)button;
+    EditorColourPage *page = data;
+    gtk_combo_box_set_active(page->presets, 0);
+    update_colour_preview(page);
+}
+
+/* Restore the mode's default palette in the draft settings. */
+static void reset_editor_colours(GtkButton *button, gpointer data)
+{
+    (void)button;
+    EditorColourPage *page = data;
+    gtk_combo_box_set_active(page->presets, EDITOR_PALETTE_DEFAULT + 1);
+}
+
+/* Add a sample fragment with optional syntax formatting. */
+static void insert_colour_sample(GtkTextBuffer *buffer, const char *text, GtkTextTag *tag)
+{
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(buffer, &end);
+    if (tag)
+        gtk_text_buffer_insert_with_tags(buffer, &end, text, -1, tag, NULL);
+    else
+        gtk_text_buffer_insert(buffer, &end, text, -1);
+}
+
+/* Build the controls and formatted preview for one appearance mode. */
+static GtkWidget *build_editor_colour_page(Editor *editor, EditorColourPage *page)
+{
+    GtkWidget *grid = gtk_grid_new();
+    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+    const char *labels[] = {"_Preset", "_Background", "Default _Text"};
+    GtkWidget *combo = gtk_combo_box_text_new();
+    page->presets = GTK_COMBO_BOX(combo);
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), "Custom");
+    for (guint i = 0; i < G_N_ELEMENTS(editor_palettes); ++i)
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), editor_palettes[i].name);
+    GdkRGBA colours[2];
+    read_editor_colours(editor->preferences, page->dark, colours);
+    GtkWidget *controls[] = {combo, gtk_color_button_new_with_rgba(&colours[0]),
+                                   gtk_color_button_new_with_rgba(&colours[1])};
+    for (guint i = 0; i < G_N_ELEMENTS(controls); ++i) {
+        GtkWidget *label = gtk_label_new_with_mnemonic(labels[i]);
+        gtk_widget_set_halign(label, GTK_ALIGN_START);
+        gtk_label_set_mnemonic_widget(GTK_LABEL(label), controls[i]);
+        gtk_grid_attach(GTK_GRID(grid), label, 0, i, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), controls[i], 1, i, 1, 1);
+    }
+    for (guint i = 0; i < 2; ++i) {
+        page->pickers[i] = GTK_COLOR_CHOOSER(controls[i + 1]);
+        gtk_color_chooser_set_use_alpha(page->pickers[i], FALSE);
+        g_signal_connect(controls[i + 1], "color-set", G_CALLBACK(editor_colour_picked), page);
+    }
+    GtkWidget *reset = gtk_button_new_with_mnemonic("_Reset to Default");
+    gtk_grid_attach(GTK_GRID(grid), reset, 1, 3, 1, 1);
+    g_signal_connect(reset, "clicked", G_CALLBACK(reset_editor_colours), page);
+
+    GtkWidget *sample = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(sample), FALSE);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(sample), FALSE);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(sample), TRUE);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(sample), 8);
+    gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(sample), 8);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(sample), 8);
+    gtk_widget_set_hexpand(sample, TRUE);
+    gtk_grid_attach(GTK_GRID(grid), sample, 0, 4, 2, 1);
+    GtkStyleContext *context = gtk_widget_get_style_context(sample);
+    gtk_style_context_add_class(context, "tarbo-colour-preview");
+    page->preview_css = gtk_css_provider_new();
+    gtk_style_context_add_provider(context, GTK_STYLE_PROVIDER(page->preview_css),
+                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(page->preview_css);
+
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(sample));
+    GtkTextTag *comment = gtk_text_buffer_create_tag(buffer, NULL, NULL);
+    GtkTextTag *keyword = gtk_text_buffer_create_tag(buffer, NULL, "weight", PANGO_WEIGHT_BOLD, NULL);
+    GtkTextTag *selected = gtk_text_buffer_create_tag(buffer, NULL,
+        "foreground", "#ffffff", "background", selection_background(page->dark), NULL);
+    GtkSourceStyleScheme *scheme = gtk_source_style_scheme_manager_get_scheme(editor->schemes,
+        page->dark ? "tarbo-dark-grey" : "classic");
+    if (scheme) {
+        GtkSourceStyle *style = gtk_source_style_scheme_get_style(scheme, "def:comment");
+        if (style)
+            gtk_source_style_apply(style, comment);
+        style = gtk_source_style_scheme_get_style(scheme, "def:keyword");
+        if (style)
+            gtk_source_style_apply(style, keyword);
+    }
+    insert_colour_sample(buffer, "/* Sample comment */\n", comment);
+    insert_colour_sample(buffer, "return", keyword);
+    insert_colour_sample(buffer, " value;\n", NULL);
+    insert_colour_sample(buffer, "Selected text", selected);
+
+    int preset = 0;
+    for (guint i = 0; i < G_N_ELEMENTS(editor_palettes); ++i) {
+        GdkRGBA pair[2];
+        palette_colours(i, page->dark, pair);
+        if (gdk_rgba_equal(&colours[0], &pair[0]) && gdk_rgba_equal(&colours[1], &pair[1]))
+            preset = i + 1;
+    }
+    gtk_combo_box_set_active(page->presets, preset);
+    g_signal_connect(combo, "changed", G_CALLBACK(colour_preset_changed), page);
+    update_colour_preview(page);
+    return grid;
+}
+
+/* Edit both mode palettes and apply them to tabs using Follow appearance. */
+static void choose_editor_colours(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action;
+    (void)parameter;
+    Editor *editor = data;
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Editor Colours", window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
+        "_Save", GTK_RESPONSE_ACCEPT, NULL);
+    style_dialog(dialog);
+    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-editor-colours");
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    GtkWidget *label = gtk_label_new("These colours apply to the Follow appearance scheme.");
+    gtk_widget_set_margin_top(label, 8);
+    gtk_box_pack_start(GTK_BOX(content), label, FALSE, FALSE, 0);
+    GtkWidget *modes = gtk_notebook_new();
+    gtk_box_pack_start(GTK_BOX(content), modes, TRUE, TRUE, 8);
+    EditorColourPage pages[2] = {{.dark = FALSE}, {.dark = TRUE}};
+    for (guint i = 0; i < G_N_ELEMENTS(pages); ++i)
+        gtk_notebook_append_page(GTK_NOTEBOOK(modes), build_editor_colour_page(editor, &pages[i]),
+                                 gtk_label_new(i ? "Dark" : "Light"));
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(dialog);
+    gtk_notebook_set_current_page(GTK_NOTEBOOK(modes), preference_enabled(editor, "Dark", TRUE));
+    gboolean accepted = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
+    if (accepted) {
+        for (guint mode = 0; mode < G_N_ELEMENTS(pages); ++mode) {
+            for (guint i = 0; i < 2; ++i) {
+                GdkRGBA colour;
+                gtk_color_chooser_get_rgba(pages[mode].pickers[i], &colour);
+                g_autofree char *value = rgb_hex(&colour);
+                g_key_file_set_string(editor->preferences, "Appearance", editor_colour_keys[mode][i], value);
+            }
+        }
+    }
+    gtk_widget_destroy(dialog);
+    if (!accepted || !editor->window)
+        return;
+
+    save_preferences(editor);
+    g_autoptr(GError) error = NULL;
+    if (!write_appearance_schemes(editor, &error)) {
+        show_error(editor, "Could not apply editor colours", error->message);
+        return;
+    }
+    gtk_source_style_scheme_manager_force_rescan(editor->schemes);
+    for (int i = 0; i < gtk_notebook_get_n_pages(editor->notebook); ++i)
+        apply_scheme(document_at(editor, i));
 }
 
 /* Register a stateful window action handled by the View settings callback. */
@@ -2384,6 +2778,10 @@ static GMenu *build_view_menu(Editor *editor)
     add_view_choice(mode, "Light", "win.appearance-mode", "light");
     add_view_choice(mode, "Dark", "win.appearance-mode", "dark");
     g_menu_append_submenu(menu, "Appearance Mode", G_MENU_MODEL(mode));
+    g_autoptr(GSimpleAction) editor_colours = g_simple_action_new("editor-colours", NULL);
+    g_signal_connect(editor_colours, "activate", G_CALLBACK(choose_editor_colours), editor);
+    g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(editor_colours));
+    g_menu_append(menu, "Editor Colours…", "win.editor-colours");
 
     const char *font = editor->mode7_available &&
         preference_enabled(editor, "Mode7Font", FALSE) ? "mode7" : "default";
@@ -2512,7 +2910,8 @@ static void go_to_line(Document *doc)
     GtkWidget *dialog = gtk_dialog_new_with_buttons("Go to Line", window(doc->editor),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Cancel", GTK_RESPONSE_CANCEL, "_Go", GTK_RESPONSE_ACCEPT, NULL);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+    style_dialog(dialog);
+
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_container_set_border_width(GTK_CONTAINER(box), 14);
     gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), box);
@@ -2878,6 +3277,48 @@ static void run_shell_action(GSimpleAction *action, GVariant *parameter, gpointe
                        doc ? doc->file : NULL, g_variant_get_string(parameter, NULL));
 }
 
+#ifdef TARBOEDIT_LINUX_DEFAULTS
+/* Ask before modifying the current desktop user's default applications. */
+static void offer_file_defaults(Editor *editor)
+{
+    GtkWidget *dialog = gtk_message_dialog_new(window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
+        GTK_BUTTONS_NONE, "Make TarboEdit the default editor?");
+    style_dialog(dialog);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+        "This changes which app opens supported text and source file types for your account. "
+        "Your previous handlers stay as fallbacks when the TarboEdit desktop package is removed.");
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Keep Current Defaults", GTK_RESPONSE_CANCEL,
+                           "_Make Default", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    if (response != GTK_RESPONSE_ACCEPT || !editor->window)
+        return;
+
+    guint count;
+    g_autoptr(GError) error = NULL;
+    if (!file_defaults_set(editor->languages, &count, &error)) {
+        show_error(editor, "Could not update file defaults", error->message);
+        return;
+    }
+    dialog = gtk_message_dialog_new(window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_OK, "Saved defaults for %u file types", count);
+    style_dialog(dialog);
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+}
+
+/* Let users who declined at first launch make the same choice later. */
+static void file_defaults_action(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action;
+    (void)parameter;
+    offer_file_defaults(data);
+}
+#endif
+
 /* Register the Tools menu and the five otherwise unmodified function keys. */
 static GtkWidget *build_tools_button(Editor *editor)
 {
@@ -2890,6 +3331,14 @@ static GtkWidget *build_tools_button(Editor *editor)
 
     g_autoptr(GMenu) menu = g_menu_new();
     g_menu_append(menu, "Configure Shell Commands…", "win.configure-shell-commands");
+#ifdef TARBOEDIT_LINUX_DEFAULTS
+    if (file_defaults_available()) {
+        g_autoptr(GSimpleAction) defaults = g_simple_action_new("file-defaults", NULL);
+        g_signal_connect(defaults, "activate", G_CALLBACK(file_defaults_action), editor);
+        g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(defaults));
+        g_menu_append(menu, "Set as Default Editor…", "win.file-defaults");
+    }
+#endif
     g_autoptr(GMenu) commands = g_menu_new();
     for (int number = 5; number <= 9; ++number) {
         g_autofree char *key = g_strdup_printf("F%d", number);
@@ -3107,6 +3556,14 @@ static void application_activate(GtkApplication *application, gpointer data)
     if (!editor->window) {
         build_window(editor);
         offer_crash_recovery(editor);
+#ifdef TARBOEDIT_LINUX_DEFAULTS
+        if (editor->window && file_defaults_available() &&
+            !g_key_file_get_boolean(editor->preferences, "FileDefaults", "Asked", NULL)) {
+            g_key_file_set_boolean(editor->preferences, "FileDefaults", "Asked", TRUE);
+            save_preferences(editor);
+            offer_file_defaults(editor);
+        }
+#endif
     }
     if (editor->window)
         gtk_window_present(window(editor));

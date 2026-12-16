@@ -4,6 +4,7 @@
  * GTK character positions for navigation and undoable edits.
  */
 
+#include "dialog-chrome.h"
 #include "search.h"
 #include "folding.h"
 
@@ -459,7 +460,8 @@ static void show_results(Search *search, GArray *scans)
     GtkWidget *dialog = gtk_dialog_new_with_buttons("Search Results", GTK_WINDOW(search->dialog),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Close", GTK_RESPONSE_CLOSE, "_Go to Match", GTK_RESPONSE_ACCEPT, NULL);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+    style_dialog(dialog);
+
     gtk_window_set_default_size(GTK_WINDOW(dialog), 650, 380);
     GtkWidget *view = gtk_tree_view_new_with_model(GTK_TREE_MODEL(store));
     GtkTreeView *tree = GTK_TREE_VIEW(view);
@@ -491,6 +493,7 @@ static gboolean confirm_all(Search *search, guint64 count)
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(search->dialog),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
         "Replace %" G_GUINT64_FORMAT " matches in open tabs?", count);
+    style_dialog(dialog);
     gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL,
                            "_Replace All", GTK_RESPONSE_ACCEPT, NULL);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
@@ -681,8 +684,9 @@ void search_dialog(GtkWindow *parent, SearchDocument *documents, guint count, gu
     GtkWidget *dialog = gtk_dialog_new_with_buttons(replace ? "Replace" : "Find", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Close", GTK_RESPONSE_CLOSE, "_Find Next", FIND_NEXT, NULL);
+    style_dialog(dialog);
     search.dialog = GTK_DIALOG(dialog);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+
 
     GtkTextBuffer *original = buffer_at(&search, active);
     GtkTextIter start, end;

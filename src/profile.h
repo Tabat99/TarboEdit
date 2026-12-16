@@ -9,6 +9,8 @@
 #include <gtk/gtk.h>
 
 #define PROFILE_PREFIX "tarbo-profile-"
+#define APPEARANCE_LIGHT "tarbo-appearance-light"
+#define APPEARANCE_DARK "tarbo-appearance-dark"
 
 /* Run the profile editor and return whether a profile was successfully saved. */
 gboolean profile_edit(GtkWindow *parent, const char *config_dir);

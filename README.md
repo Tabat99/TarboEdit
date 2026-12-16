@@ -9,8 +9,6 @@ for the current desktop session. Dark mode is enabled by default.
 [Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
 [License](#license)
 
-<a href="TarboEdit01.png"><img src="TarboEdit01.png" alt="Main TarboEdit window" width="760"></a>
-
 ## Features
 
 - **Tabbed editing** with drag-and-drop, recent files, full-path tab tooltips,
@@ -95,6 +93,20 @@ uses Inno Setup to create a per-user installer in `installers/`.
 The installer adds **Open with TarboEdit** to File Explorer’s right-click menu
 for files. On Windows 11, look under **Show more options**. The entry uses the
 TarboEdit icon and is removed at uninstall. Your default apps stay as set.
+
+## Linux default editor
+
+On the first launch after installing the Debian package, TarboEdit asks
+whether it should open supported text and source file types by default.
+Choose **Keep Current Defaults** to leave your desktop settings as they
+are. You can make the choice later under **Tools → Set as Default Editor…**.
+
+Linux associates applications with MIME types, so extensions sharing a
+MIME type share its handler. TarboEdit stores the previous handlers as
+fallbacks in the current user's `mimeapps.list`. Removing the Debian
+package removes TarboEdit's desktop entry, so the desktop can use those
+fallbacks again. Desktop-specific overrides take precedence. The AppImage
+does not offer this option because it can be moved or deleted directly.
 
 ## Editing
 
@@ -206,8 +218,13 @@ immediately. **F11** toggles full screen. **Ctrl+Shift+F11** shows or hides the
 toolbar, and the title bar displays the restore shortcut while the toolbar is
 hidden. The rightmost toolbar selector changes the editor's syntax
 colour scheme. It includes **Dark Grey**, **Black on White**, **Green Monochrome**,
-and **Amber Monochrome**. **Follow appearance** uses Dark Grey in dark mode
-and Classic in light mode, with custom language colours where enabled.
+and **Amber Monochrome**. **Follow appearance** uses the default editor colours
+for the active mode, with custom language colours where enabled.
+
+Use **View → Editor Colours…** to set the background and default text colours
+independently for Light and Dark. The Light presets reverse their Dark
+counterparts. Each tab includes a live sample and a reset to Charcoal.
+Selecting an explicit scheme such as Cobalt uses that scheme's own palette.
 
 **View → Word Wrap** applies to the current tab. The menu checkmark follows
 the active tab, and new tabs start with wrapping off. **View → Show Whitespace**
@@ -385,6 +402,10 @@ for a key. Open or save a local file before running an assignment.
 | `%f%` | Filename only |
 | `%p%` | Folder path only |
 | `%s%` | Full path and filename |
+
+On Windows, the runner rejects document paths containing characters that
+Command Prompt could reinterpret as shell syntax. Rename or move the file
+before running an assigned command if TarboEdit reports this error.
 
 Put placeholders in double quotes to pass paths with spaces as single
 arguments. For example, `echo "%s%"` prints the active file’s full path on

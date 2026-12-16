@@ -1,6 +1,7 @@
 #!/bin/sh
 # Launch the AppImage with its bundled libraries, data, and relocated image-loader cache.
 set -eu
+export TARBOEDIT_APPIMAGE=1
 
 appdir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

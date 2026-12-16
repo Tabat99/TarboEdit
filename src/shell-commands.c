@@ -5,6 +5,7 @@
  * amount of output while draining the subprocess pipe asynchronously.
  */
 
+#include "dialog-chrome.h"
 #include "shell-commands.h"
 
 #include <glib/gstdio.h>
@@ -29,6 +30,7 @@ static void command_error(GtkWindow *parent, const char *title, const char *deta
 {
     GtkWidget *dialog = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", title);
+    style_dialog(dialog);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", detail);
     gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
@@ -48,6 +50,7 @@ static void command_launch_error(GtkWindow *parent, const char *detail)
 {
     GtkWidget *dialog = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Could not start shell commands");
+    style_dialog(dialog);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s\n\nPress any key to return to the editor.", detail);
     g_signal_connect(dialog, "key-press-event", G_CALLBACK(dismiss_launch_error), NULL);
     gtk_dialog_run(GTK_DIALOG(dialog));
@@ -125,6 +128,7 @@ static GFile *choose_command_set(GtkWindow *parent, gboolean save)
     GtkWidget *chooser = gtk_file_chooser_dialog_new(save ? "Export Shell Commands" : "Import Shell Commands",
         parent, save ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN,
         "_Cancel", GTK_RESPONSE_CANCEL, save ? "_Export" : "_Import", GTK_RESPONSE_ACCEPT, NULL);
+    style_dialog(chooser);
     gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(chooser), TRUE);
     if (save) {
         gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser), "tarboedit-commands.ini");
@@ -180,7 +184,8 @@ void shell_commands_configure(GtkWindow *parent, const char *config_dir, const c
     GtkWidget *dialog = gtk_dialog_new_with_buttons("Shell Commands", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Cancel", GTK_RESPONSE_CANCEL, "_Apply", GTK_RESPONSE_APPLY, NULL);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+    style_dialog(dialog);
+
     gtk_window_set_default_size(GTK_WINDOW(dialog), 650, 380);
     GtkBox *content = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
     GtkWidget *notice = gtk_label_new("Runs through " SHELL_LABEL
@@ -382,6 +387,14 @@ static char *bash_command_text(const char *command)
 }
 #endif
 
+#ifdef G_OS_WIN32
+/* Reject paths cmd.exe could interpret again when expanding a variable. */
+static gboolean command_path_is_safe(const char *path)
+{
+    return strpbrk(path, "&|<>^()%!\"\r\n") == NULL;
+}
+#endif
+
 /* Spawn the platform shell without interpolating document paths into user commands. */
 static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *command, GError **error)
 {
@@ -398,6 +411,12 @@ static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *comm
     if (g_str_has_prefix(cwd, "\\\\") || g_str_has_prefix(cwd, "//")) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                             "Command Prompt requires a local or mapped-drive folder.");
+        return NULL;
+    }
+    if (!command_path_is_safe(path) || !command_path_is_safe(cwd)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
+                            "This file or folder contains characters Command Prompt may interpret as "
+                            "shell syntax. Move or rename it before running a shell command.");
         return NULL;
     }
 #endif
@@ -477,7 +496,8 @@ void shell_commands_run(GtkWindow *parent, const char *config_dir, GFile *file, 
     GtkWidget *dialog = gtk_dialog_new_with_buttons(title, parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Stop", GTK_RESPONSE_CLOSE, NULL);
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+    style_dialog(dialog);
+
     gtk_window_set_default_size(GTK_WINDOW(dialog), 700, 420);
     GtkBox *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
     run->status = GTK_LABEL(gtk_label_new("Running…"));

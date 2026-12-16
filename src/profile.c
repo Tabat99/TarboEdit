@@ -4,12 +4,15 @@
  * and style XML and supplies the marker metadata needed for folding.
  */
 
+#include "dialog-chrome.h"
 #include "profile.h"
 #include "udl-import.h"
 
 #include <errno.h>
 #include <stdlib.h>
 #include <glib/gstdio.h>
+
+#define NATIVE_PROFILE_LIMIT (1024u * 1024u)
 
 static const char group[] = "Language";
 static const int profile_format_version = 2;
@@ -456,7 +459,7 @@ static GString *scheme_xml(GKeyFile *profile, const char *id, gboolean dark)
     g_autofree char *escaped = g_markup_escape_text(name, -1);
     GString *xml = g_string_new("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     g_string_append_printf(xml, "<style-scheme id=\"%s-%s\" name=\"%s\" version=\"1.0\" parent-scheme=\"%s\">\n",
-                           id, dark ? "dark" : "light", escaped, dark ? "tarbo-dark-grey" : "classic");
+                           id, dark ? "dark" : "light", escaped, dark ? APPEARANCE_DARK : APPEARANCE_LIGHT);
     for (guint i = 0; i < G_N_ELEMENTS(styles); ++i) {
         g_autofree char *value = g_key_file_get_string(profile, "Colours", styles[i].id, NULL);
         GdkRGBA colour;
@@ -619,24 +622,13 @@ static GtkGrid *dialog_grid(GtkWidget *dialog)
     return grid;
 }
 
-/* Apply the editor theme and a matching header to a profile dialog. */
-static void style_profile_dialog(GtkWidget *dialog)
-{
-    gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
-    GtkWidget *header = gtk_header_bar_new();
-    gtk_header_bar_set_title(GTK_HEADER_BAR(header), gtk_window_get_title(GTK_WINDOW(dialog)));
-    gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
-    gtk_window_set_titlebar(GTK_WINDOW(dialog), header);
-    gtk_widget_show(header);
-}
-
 /* Show a profile validation or storage error in a modal dialog. */
 static void profile_error(GtkWindow *parent, const char *title, const char *detail)
 {
     GtkWidget *error = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", title);
     gtk_window_set_title(GTK_WINDOW(error), "Language Profiles");
-    style_profile_dialog(error);
+    style_dialog(error);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(error), "%s", detail);
     gtk_dialog_run(GTK_DIALOG(error));
     gtk_widget_destroy(error);
@@ -647,9 +639,9 @@ static char *choose_profile_file(GtkWindow *parent)
 {
     GtkWidget *dialog = gtk_file_chooser_dialog_new("Load Language Profile", parent,
         GTK_FILE_CHOOSER_ACTION_OPEN, "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
+    style_dialog(dialog);
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
-    style_profile_dialog(dialog);
     GtkFileFilter *filter = gtk_file_filter_new();
     gtk_file_filter_set_name(filter, "TarboEdit profiles (*.ini)");
     gtk_file_filter_add_pattern(filter, "*.ini");
@@ -683,7 +675,7 @@ static char *choose_profile(GtkWindow *parent, const char *directory, gboolean *
     GtkWidget *dialog = gtk_dialog_new_with_buttons("Language Profiles", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
         "_Load Profile…", load_response, "_Continue", GTK_RESPONSE_ACCEPT, NULL);
-    style_profile_dialog(dialog);
+    style_dialog(dialog);
     GtkGrid *grid = dialog_grid(dialog);
     GtkComboBoxText *picker = GTK_COMBO_BOX_TEXT(gtk_combo_box_text_new());
     gtk_combo_box_text_append(picker, "", "Create a new profile");
@@ -695,7 +687,7 @@ static char *choose_profile(GtkWindow *parent, const char *directory, gboolean *
             continue;
         g_autofree char *path = g_build_filename(directory, name, NULL);
         g_autoptr(GKeyFile) profile = g_key_file_new();
-        if (!g_key_file_load_from_file(profile, path, G_KEY_FILE_NONE, NULL))
+        if (!load_profile(profile, path, NULL))
             continue;
         g_autofree char *label = profile_value(profile, "Name");
         gtk_combo_box_text_append(picker, name, *label ? label : name);
@@ -727,7 +719,32 @@ static char *choose_profile(GtkWindow *parent, const char *directory, gboolean *
 /* Read a native profile and validate its name and supported format version. */
 static gboolean load_profile(GKeyFile *profile, const char *filename, GError **error)
 {
-    if (!g_key_file_load_from_file(profile, filename, G_KEY_FILE_KEEP_COMMENTS, error))
+    g_autoptr(GFile) file = g_file_new_for_path(filename);
+    g_autoptr(GFileInfo) info = g_file_query_info(file,
+        G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
+        G_FILE_QUERY_INFO_NONE, NULL, error);
+    if (!info)
+        return FALSE;
+    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR ||
+        g_file_info_get_size(info) > NATIVE_PROFILE_LIMIT) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "Choose a regular native profile no larger than 1 MiB.");
+        return FALSE;
+    }
+    g_autoptr(GFileInputStream) stream = g_file_read(file, NULL, error);
+    if (!stream)
+        return FALSE;
+    g_autofree char *contents = g_malloc(NATIVE_PROFILE_LIMIT + 1);
+    gsize length;
+    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), contents, NATIVE_PROFILE_LIMIT + 1,
+                                 &length, NULL, error))
+        return FALSE;
+    if (length > NATIVE_PROFILE_LIMIT || !g_utf8_validate(contents, length, NULL)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "Native profiles must be UTF-8 and no larger than 1 MiB.");
+        return FALSE;
+    }
+    if (!g_key_file_load_from_data(profile, contents, length, G_KEY_FILE_KEEP_COMMENTS, error))
         return FALSE;
     g_autofree char *name = profile_value(profile, "Name");
     if (!*g_strstrip(name)) {
@@ -1043,7 +1060,7 @@ gboolean profile_edit(GtkWindow *parent, const char *config_dir)
     GtkWidget *dialog = gtk_dialog_new_with_buttons(is_new ? "Create Language Profile" : "Edit Language Profile",
         parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
         loaded ? "_Save Copy" : "_Save", GTK_RESPONSE_ACCEPT, NULL);
-    style_profile_dialog(dialog);
+    style_dialog(dialog);
     gtk_window_set_default_size(GTK_WINDOW(dialog), 610, 590);
     if (warnings) {
         GtkWidget *notice = gtk_label_new(warnings);
@@ -1135,7 +1152,13 @@ gboolean profile_edit(GtkWindow *parent, const char *config_dir)
             g_key_file_set_string(profile, "Colours", styles[i].id, value);
         }
         g_key_file_set_integer(profile, group, "FormatVersion", profile_format_version);
-        saved = g_key_file_save_to_file(profile, path, &error);
+        gsize length;
+        g_autofree char *serialized = g_key_file_to_data(profile, &length, NULL);
+        if (length > NATIVE_PROFILE_LIMIT)
+            g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                "The native profile exceeds 1 MiB.");
+        else
+            saved = g_file_set_contents(path, serialized, length, &error);
         if (saved)
             break;
         profile_error(GTK_WINDOW(dialog), "Could not save profile", error->message);
