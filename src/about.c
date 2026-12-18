@@ -8,6 +8,24 @@
 
 #define RESOURCE_ROOT "/org/tarboedit/TarboEdit"
 
+/* Give the About and License windows an explicit title label. */
+static void style_information_dialog(GtkWidget *dialog, const char *title)
+{
+    GtkWindow *window = GTK_WINDOW(dialog);
+    GtkWidget *header = gtk_window_get_titlebar(window);
+    if (!GTK_IS_HEADER_BAR(header)) {
+        header = gtk_header_bar_new();
+        gtk_window_set_titlebar(window, header);
+    }
+
+    GtkWidget *label = gtk_label_new(title);
+    gtk_style_context_add_class(gtk_widget_get_style_context(label), "title");
+    gtk_header_bar_set_custom_title(GTK_HEADER_BAR(header), label);
+    gtk_window_set_title(window, title);
+    style_dialog(dialog);
+    gtk_widget_show(label);
+}
+
 /* Apply the same compact OK button sizing in both dialogs. */
 static void compact_ok_button(GtkDialog *dialog)
 {
@@ -27,7 +45,7 @@ void show_license_dialog(GtkWindow *parent)
 {
     GtkWidget *dialog = gtk_dialog_new_with_buttons("License", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_OK", GTK_RESPONSE_OK, NULL);
-    style_dialog(dialog);
+    style_information_dialog(dialog, "License");
     gtk_window_set_default_size(GTK_WINDOW(dialog), 490, 580);
 
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
@@ -53,13 +71,99 @@ void show_license_dialog(GtkWindow *parent)
     gtk_widget_destroy(dialog);
 }
 
+enum { ABOUT_DESCRIPTION = 3 };
+
+static const char *const about_lines[] = {
+    TARBOEDIT_NAME, "Version " TARBOEDIT_VERSION, "(c) mjd 2026",
+    [ABOUT_DESCRIPTION] = "A lightweight, tabbed text and code editor.",
+};
+
+typedef struct {
+    GtkWidget *label;
+    guint length, shown;
+    double progress;
+} AboutLine;
+
+typedef struct {
+    AboutLine lines[G_N_ELEMENTS(about_lines)];
+    gint64 start;
+} AboutAnimation;
+
+/* Draw a partial line without changing the label's text or size request. */
+static gboolean draw_about_line(GtkWidget *widget, cairo_t *cr, gpointer data)
+{
+    AboutLine *line = data;
+    if (line->shown >= line->length)
+        return GDK_EVENT_PROPAGATE;
+    if (!line->shown)
+        return GDK_EVENT_STOP;
+
+    GtkLabel *label = GTK_LABEL(widget);
+    PangoLayout *full = gtk_label_get_layout(label);
+    g_autoptr(PangoLayout) partial = pango_layout_copy(full);
+    const char *text = gtk_label_get_text(label);
+    const char *end = g_utf8_offset_to_pointer(text, line->shown);
+    pango_layout_set_text(partial, text, end - text);
+    int width, height;
+    pango_layout_get_pixel_size(partial, &width, NULL);
+    pango_layout_get_pixel_size(full, NULL, &height);
+    double x = MAX(0, gtk_widget_get_allocated_width(widget) - width) * 0.5 * line->progress;
+    double y = (gtk_widget_get_allocated_height(widget) - height) * 0.5;
+    gtk_render_layout(gtk_widget_get_style_context(widget), cr, x, y, partial);
+    return GDK_EVENT_STOP;
+}
+
+/* Keep the full label in the layout, even before its first letter is drawn. */
+static GtkWidget *about_line(guint index, AboutAnimation *animation)
+{
+    GtkWidget *label = gtk_label_new(about_lines[index]);
+    if (index == 0) {
+        gtk_label_set_markup(GTK_LABEL(label),
+            "<span size='x-large' weight='bold'>" TARBOEDIT_NAME "</span>");
+    }
+    if (index == ABOUT_DESCRIPTION) {
+        gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+        gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+    }
+    if (animation) {
+        AboutLine *line = &animation->lines[index];
+        line->label = label;
+        line->length = g_utf8_strlen(about_lines[index], -1);
+        g_signal_connect(label, "draw", G_CALLBACK(draw_about_line), line);
+    }
+    return label;
+}
+
+/* Advance the reveal and redraw only the currently animating lines. */
+static gboolean animate_about(GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    (void)widget;
+    AboutAnimation *animation = data;
+    gint64 now = gdk_frame_clock_get_frame_time(clock);
+    if (!animation->start)
+        animation->start = now;
+    gint64 elapsed = now - animation->start;
+
+    for (guint i = 0; i < G_N_ELEMENTS(animation->lines); ++i) {
+        AboutLine *line = &animation->lines[i];
+        gint64 duration = line->length * 35000;
+        if (elapsed > 0 && line->shown < line->length) {
+            line->shown = MIN(elapsed / 35000, line->length);
+            line->progress = MIN((double)elapsed / duration, 1.0);
+            gtk_widget_queue_draw(line->label);
+        }
+        elapsed -= duration + 75000;
+    }
+    return elapsed < -75000 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
 /* Show the application information and cat image. */
 void show_about_dialog(GtkWindow *parent)
 {
     GtkWidget *dialog = gtk_dialog_new_with_buttons("About " TARBOEDIT_NAME, parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "_OK", GTK_RESPONSE_OK, NULL);
-    style_dialog(dialog);
+    style_information_dialog(dialog, "About " TARBOEDIT_NAME);
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_column_spacing(GTK_GRID(grid), 20);
     gtk_widget_set_margin_top(grid, 16);
@@ -67,19 +171,23 @@ void show_about_dialog(GtkWindow *parent)
     gtk_widget_set_margin_end(grid, 16);
     gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid, TRUE, TRUE, 0);
 
-    GtkWidget *title = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(title), "<span size='x-large' weight='bold'>" TARBOEDIT_NAME "</span>");
+    gboolean animate = TRUE;
+    g_object_get(gtk_widget_get_settings(dialog), "gtk-enable-animations", &animate, NULL);
+    AboutAnimation *animation = animate ? g_new0(AboutAnimation, 1) : NULL;
     GtkWidget *details = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_set_valign(details, GTK_ALIGN_START);
-    gtk_box_pack_start(GTK_BOX(details), title, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(details), gtk_label_new("Version " TARBOEDIT_VERSION), FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(details), gtk_label_new("(c) mjd 2026"), FALSE, FALSE, 0);
+    for (guint i = 0; i < ABOUT_DESCRIPTION; ++i)
+        gtk_box_pack_start(GTK_BOX(details), about_line(i, animation), FALSE, FALSE, 0);
     gtk_grid_attach(GTK_GRID(grid), details, 0, 0, 1, 1);
 
     GtkWidget *cat = gtk_image_new_from_resource(RESOURCE_ROOT "/cat.png");
     gtk_widget_set_halign(cat, GTK_ALIGN_END);
     gtk_widget_set_valign(cat, GTK_ALIGN_START);
     gtk_grid_attach(GTK_GRID(grid), cat, 1, 0, 1, 1);
+
+    GtkWidget *description = about_line(ABOUT_DESCRIPTION, animation);
+    gtk_widget_set_margin_top(description, 18);
+    gtk_grid_attach(GTK_GRID(grid), description, 0, 1, 2, 1);
 
     /* Use the dialog's footer so the content above can expand independently. */
     GtkWidget *ok = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
@@ -88,10 +196,14 @@ void show_about_dialog(GtkWindow *parent)
     gtk_container_set_border_width(GTK_CONTAINER(footer), 0);
     gtk_widget_set_margin_start(footer, 16);
     gtk_widget_set_margin_end(footer, 16);
-    gtk_widget_set_margin_top(footer, 12);
+    gtk_widget_set_margin_top(footer, 5);
     gtk_widget_set_margin_bottom(footer, 8);
     compact_ok_button(GTK_DIALOG(dialog));
 
+    if (animation) {
+        g_object_set_data_full(G_OBJECT(dialog), "tarbo-about-animation", animation, g_free);
+        gtk_widget_add_tick_callback(dialog, animate_about, animation, NULL);
+    }
     gtk_widget_show_all(dialog);
     gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);

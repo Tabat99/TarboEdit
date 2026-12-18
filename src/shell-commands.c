@@ -269,8 +269,14 @@ void shell_commands_configure(GtkWindow *parent, const char *config_dir, const c
 }
 
 typedef struct {
+    grefcount refs;
     GSubprocess *process;
     GCancellable *reader;
+    GtkWidget *input_row;
+    GtkEntry *input;
+    char *pending_input;
+    gsize displayed;
+    gboolean finished;
     GByteArray *output;
     GWeakRef dialog;
     GtkTextBuffer *buffer;
@@ -286,6 +292,9 @@ typedef struct {
 /* Release subprocess resources once its wait has completed. */
 static void command_run_free(CommandRun *run)
 {
+    if (!g_ref_count_dec(&run->refs))
+        return;
+    g_free(run->pending_input);
     g_weak_ref_clear(&run->dialog);
     g_clear_object(&run->process);
     g_clear_object(&run->reader);
@@ -315,11 +324,82 @@ static void stop_command(GtkWidget *dialog, gpointer data)
     }
 }
 
+/* Display completed UTF-8 sequences, retaining an incomplete tail until the next read. */
+static void display_command_output(CommandRun *run, gboolean complete)
+{
+    gsize end = run->output->len;
+    if (!complete && end > run->displayed) {
+        gsize tail = end - 1;
+        while (tail > run->displayed && (run->output->data[tail] & 0xc0) == 0x80)
+            --tail;
+        if (g_utf8_get_char_validated((const char *)run->output->data + tail, end - tail) == (gunichar)-2)
+            end = tail;
+    }
+    if (end == run->displayed)
+        return;
+    g_autofree char *text = g_utf8_make_valid((const char *)run->output->data + run->displayed,
+                                              end - run->displayed);
+    GtkTextIter iter;
+    gtk_text_buffer_get_end_iter(run->buffer, &iter);
+    gtk_text_buffer_insert(run->buffer, &iter, text, -1);
+    run->displayed = end;
+}
+
+/* Complete one asynchronous write and release its hold on the running command. */
+static void command_input_written(GObject *stream, GAsyncResult *result, gpointer data)
+{
+    CommandRun *run = data;
+    g_autoptr(GError) error = NULL;
+    gboolean written = g_output_stream_write_all_finish(G_OUTPUT_STREAM(stream), result, NULL, &error);
+    g_clear_pointer(&run->pending_input, g_free);
+    g_autoptr(GtkWidget) dialog = g_weak_ref_get(&run->dialog);
+    if (dialog && !run->finished) {
+        gtk_widget_set_sensitive(run->input_row, written);
+        if (written)
+            gtk_widget_grab_focus(GTK_WIDGET(run->input));
+        else
+            gtk_label_set_text(run->status, error->message);
+    }
+    command_run_free(run);
+}
+
+/* Send the entered line without blocking the GTK thread on a full pipe. */
+static void send_command_input(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    CommandRun *run = data;
+    if (run->finished || !gtk_widget_get_sensitive(run->input_row))
+        return;
+#ifdef G_OS_WIN32
+    const char *newline = "\r\n";
+#else
+    const char *newline = "\n";
+#endif
+    run->pending_input = g_strconcat(gtk_entry_get_text(run->input), newline, NULL);
+    gtk_entry_set_text(run->input, "");
+    gtk_widget_set_sensitive(run->input_row, FALSE);
+    g_ref_count_inc(&run->refs);
+    g_output_stream_write_all_async(g_subprocess_get_stdin_pipe(run->process),
+        run->pending_input, strlen(run->pending_input), G_PRIORITY_DEFAULT, run->reader,
+        command_input_written, run);
+}
+
+/* Signal end of input for commands that read until EOF. */
+static void close_command_input(GtkButton *button, gpointer data)
+{
+    (void)button;
+    CommandRun *run = data;
+    gtk_widget_set_sensitive(run->input_row, FALSE);
+    g_output_stream_close_async(g_subprocess_get_stdin_pipe(run->process), G_PRIORITY_DEFAULT,
+                                run->reader, NULL, NULL);
+}
+
 /* Report the shell exit status and render the captured portion of its output. */
 static void command_exited(GObject *process, GAsyncResult *result, gpointer data)
 {
     CommandRun *run = data;
     g_autoptr(GError) error = NULL;
+    run->finished = TRUE;
     gboolean waited = g_subprocess_wait_finish(G_SUBPROCESS(process), result, &error);
     g_autoptr(GtkWidget) dialog = g_weak_ref_get(&run->dialog);
     if (dialog) {
@@ -329,10 +409,11 @@ static void command_exited(GObject *process, GAsyncResult *result, gpointer data
                 g_strdup_printf("Exit status: %d", g_subprocess_get_exit_status(run->process)) :
                 g_strdup("The shell was terminated.");
         gtk_label_set_text(run->status, status);
-        if (run->output->len) {
-            g_autofree char *text = g_utf8_make_valid((const char *)run->output->data, run->output->len);
-            gtk_text_buffer_set_text(run->buffer, text, -1);
-        }
+        gtk_widget_set_sensitive(run->input_row, FALSE);
+        g_autoptr(GList) inputs = gtk_container_get_children(GTK_CONTAINER(run->input_row));
+        for (GList *item = inputs; item; item = item->next)
+            g_signal_handlers_disconnect_by_data(item->data, run);
+        display_command_output(run, TRUE);
         if (run->truncated) {
             GtkTextIter end;
             gtk_text_buffer_get_end_iter(run->buffer, &end);
@@ -359,6 +440,8 @@ static void command_output_ready(GObject *stream, GAsyncResult *result, gpointer
     if (take)
         g_byte_array_append(run->output, bytes, take);
     run->truncated |= take < size;
+    if (take)
+        display_command_output(run, FALSE);
     g_input_stream_read_bytes_async(G_INPUT_STREAM(stream), 8192, G_PRIORITY_DEFAULT,
                                     run->reader, command_output_ready, run);
 }
@@ -427,7 +510,7 @@ static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *comm
     }
     g_autofree char *filename = g_path_get_basename(path);
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE);
+        G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE);
     g_subprocess_launcher_set_cwd(launcher, cwd);
     g_subprocess_launcher_setenv(launcher, "TARBOEDIT_FILENAME", filename, TRUE);
     g_subprocess_launcher_setenv(launcher, "TARBOEDIT_FILE", path, TRUE);
@@ -482,6 +565,7 @@ void shell_commands_run(GtkWindow *parent, const char *config_dir, GFile *file, 
     }
 
     CommandRun *run = g_new0(CommandRun, 1);
+    g_ref_count_init(&run->refs);
     run->reader = g_cancellable_new();
     run->output = g_byte_array_new();
     g_weak_ref_init(&run->dialog, NULL);
@@ -504,10 +588,25 @@ void shell_commands_run(GtkWindow *parent, const char *config_dir, GFile *file, 
     gtk_box_pack_start(box, GTK_WIDGET(run->status), FALSE, FALSE, 8);
     gtk_box_pack_start(box, command_text_view(&run->buffer, FALSE), TRUE, TRUE, 0);
     g_object_ref(run->buffer);
+    run->input_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_container_set_border_width(GTK_CONTAINER(run->input_row), 8);
+    run->input = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_placeholder_text(run->input, "Command input");
+    atk_object_set_name(gtk_widget_get_accessible(GTK_WIDGET(run->input)), "Command input");
+    GtkWidget *send = gtk_button_new_with_mnemonic("_Send");
+    GtkWidget *eof = gtk_button_new_with_mnemonic("Send _EOF");
+    gtk_box_pack_start(GTK_BOX(run->input_row), GTK_WIDGET(run->input), TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(run->input_row), send, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(run->input_row), eof, FALSE, FALSE, 0);
+    gtk_box_pack_start(box, run->input_row, FALSE, FALSE, 0);
+    g_signal_connect(run->input, "activate", G_CALLBACK(send_command_input), run);
+    g_signal_connect(send, "clicked", G_CALLBACK(send_command_input), run);
+    g_signal_connect(eof, "clicked", G_CALLBACK(close_command_input), run);
     g_weak_ref_set(&run->dialog, dialog);
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     g_signal_connect(dialog, "destroy", G_CALLBACK(stop_command), run);
     gtk_widget_show_all(dialog);
+    gtk_widget_grab_focus(GTK_WIDGET(run->input));
     g_input_stream_read_bytes_async(g_subprocess_get_stdout_pipe(run->process), 8192,
         G_PRIORITY_DEFAULT, run->reader, command_output_ready, run);
 }

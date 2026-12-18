@@ -110,6 +110,24 @@ package removes TarboEdit's desktop entry, so the desktop can use those
 fallbacks again. Desktop-specific overrides take precedence. The AppImage
 does not offer this option because it can be moved or deleted directly.
 
+## Multiple instances
+
+**Tools → Allow multiple instances of TurboEdit** is off by default. Enable it to make
+future launches start a separate TarboEdit process. Changing the setting
+leaves currently open windows running. Each process writes its own crash
+checkpoint. **Restore Previous Session** opens the tabs from the most
+recent orderly exit.
+
+To build and launch a separate copy from an assigned Linux shell command,
+enable the toggle first, then use the following from the project root.
+Redirecting the streams lets the command window finish while the new editor
+stays open.
+
+```bash
+./build.sh || exit
+./build/tarboedit </dev/null >/dev/null 2>&1 &
+```
+
 ## Editing
 
 Hover over **File**, **Edit**, **View**, **Languages**, **Tools**, or **Help**
@@ -132,7 +150,11 @@ current file and encoding and can be undone in one step.
 all other tabs, or all tabs. TarboEdit prompts about unsaved changes before
 closing any tabs in the group. Closing every tab leaves a blank document.
 
-Drag tabs to reorder them. Closing a changed tab or quitting prompts you to
+Tabs use their natural widths when space permits and shrink when needed, keeping at least the first four
+characters of longer names before the ellipsis. They wrap to additional rows
+when needed. If the rows would take more than roughly a third of the window,
+TarboEdit requests fullscreen. If space still runs out, scroll the tab strip.
+Drag tabs to reorder them, including across rows. Closing a changed tab or quitting prompts you to
 save your work.
 
 New files use UTF-8, which includes ASCII. The editor preserves UTF-8 BOMs and
@@ -413,8 +435,10 @@ Put placeholders in double quotes to pass paths with spaces as single
 arguments. For example, `echo "%s%"` prints the active file’s full path on
 either platform. The shell also receives `TARBOEDIT_FILENAME`, `TARBOEDIT_DIR`,
 and `TARBOEDIT_FILE`. Save any changes first if the commands need the latest
-file contents. TarboEdit displays the exit status and the first 256 KiB of combined
-output. **Stop** terminates the shell. Programs it started separately may
+file contents. The command window streams the first 256 KiB of combined output and shows
+the exit status. Type a line and press Enter or **Send** to pass it to the
+command. **Send EOF** closes the input stream. Commands that require a
+terminal, such as full-screen interactive programs, need a terminal window. **Stop** terminates the shell. Programs it started separately may
 continue running.
 
 ## License

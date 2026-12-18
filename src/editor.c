@@ -8,19 +8,24 @@
 #include <gtksourceview/gtksource.h>
 #include <glib/gstdio.h>
 #include <sys/stat.h>
+#include <errno.h>
 
 #ifdef G_OS_WIN32
 #include <windows.h>
 #else
+#include <signal.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <fontconfig/fontconfig.h>
 #include <pango/pangofc-fontmap.h>
 #endif
 
+#include "dialog-chrome.h"
 #ifdef TARBOEDIT_LINUX_DEFAULTS
 #include "file-defaults.h"
 #endif
 #include "about.h"
-#include "dialog-chrome.h"
 #include "folding.h"
 #include "hover-menu.h"
 #include "line-ops.h"
@@ -37,6 +42,10 @@ typedef struct {
     GtkWidget *window;
     GtkHeaderBar *header;
     GtkNotebook *notebook;
+    GtkFlowBox *tab_strip;
+    GtkScrolledWindow *tab_scroll;
+    guint tab_layout_idle;
+    gboolean tab_fullscreen_requested;
     GtkMenuButton *language_picker;
     GtkLabel *language_label;
     GtkComboBoxText *scheme_picker;
@@ -52,9 +61,13 @@ typedef struct {
     GtkSourceLanguageManager *languages;
     GtkSourceStyleSchemeManager *schemes;
     GKeyFile *preferences;
+    GKeyFile *saved_preferences;
+    char *recovery_name;
+    char *recovered_name;
     GMenu *recent_files;
     GQueue closed_tabs;
     guint session_checkpoint;
+    GCancellable *session_write;
     gboolean session_ready;
     gboolean restoring_session;
     char *config_dir;
@@ -72,6 +85,7 @@ typedef struct {
     Editor *editor;
     GtkWidget *page;
     GtkWidget *label;
+    GtkFlowBoxChild *tab;
     GtkInfoBar *file_notice;
     GtkLabel *file_notice_text;
     GtkSourceView *view;
@@ -201,6 +215,7 @@ static void schedule_session_checkpoint(Editor *editor);
 static void watch_document_file(Document *doc);
 static void remember_closed_tab(Document *doc);
 static void reload_file_notice(GtkInfoBar *bar, int response, gpointer data);
+static void schedule_tab_layout(Editor *editor);
 static gboolean tab_context_menu(GtkWidget *tab, GdkEventButton *event, gpointer data);
 
 /*
@@ -321,16 +336,120 @@ static void apply_editor_font(Document *doc)
         gtk_style_context_remove_class(style, "tarbo-mode7");
 }
 
-/*
- * Persist the editor settings and recent history to the per-user
- * configuration.
- */
-static void save_preferences(Editor *editor)
+/* Apply only this instance's changed keys to the latest shared settings. */
+static void merge_preferences(GKeyFile *latest, GKeyFile *current, GKeyFile *saved)
 {
-    g_autoptr(GError) error = NULL;
+    g_auto(GStrv) groups = g_key_file_get_groups(current, NULL);
+    for (guint i = 0; groups[i]; ++i) {
+        g_auto(GStrv) keys = g_key_file_get_keys(current, groups[i], NULL, NULL);
+        for (guint j = 0; keys && keys[j]; ++j) {
+            g_autofree char *now = g_key_file_get_value(current, groups[i], keys[j], NULL);
+            g_autofree char *before = g_key_file_get_value(saved, groups[i], keys[j], NULL);
+            if (g_strcmp0(now, before) != 0)
+                g_key_file_set_value(latest, groups[i], keys[j], now);
+        }
+    }
+    g_auto(GStrv) old_groups = g_key_file_get_groups(saved, NULL);
+    for (guint i = 0; old_groups[i]; ++i) {
+        g_auto(GStrv) keys = g_key_file_get_keys(saved, old_groups[i], NULL, NULL);
+        for (guint j = 0; keys && keys[j]; ++j) {
+            if (!g_key_file_has_key(current, old_groups[i], keys[j], NULL))
+                g_key_file_remove_key(latest, old_groups[i], keys[j], NULL);
+        }
+    }
+}
+
+/* Lock the shared preferences across processes for a read/merge/write transaction. */
+#ifdef G_OS_WIN32
+typedef HANDLE PreferencesLock;
+#define INVALID_PREFERENCES_LOCK INVALID_HANDLE_VALUE
+#else
+typedef int PreferencesLock;
+#define INVALID_PREFERENCES_LOCK (-1)
+#endif
+
+static PreferencesLock lock_preferences(const char *path)
+{
+#ifdef G_OS_WIN32
+    g_autofree gunichar2 *name = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
+    if (!name)
+        return INVALID_PREFERENCES_LOCK;
+    HANDLE lock = CreateFileW((LPCWSTR)name, GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    OVERLAPPED region = {0};
+    if (lock != INVALID_HANDLE_VALUE && !LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &region)) {
+        CloseHandle(lock);
+        return INVALID_PREFERENCES_LOCK;
+    }
+#else
+    int lock = g_open(path, O_CREAT | O_RDWR, 0600);
+    int result;
+    if (lock < 0)
+        return INVALID_PREFERENCES_LOCK;
+    do {
+        result = flock(lock, LOCK_EX);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0) {
+        g_close(lock, NULL);
+        return INVALID_PREFERENCES_LOCK;
+    }
+#endif
+    return lock;
+}
+
+/* Closing the handle releases the operating system lock, including after a crash. */
+static void unlock_preferences(PreferencesLock lock)
+{
+#ifdef G_OS_WIN32
+    CloseHandle(lock);
+#else
+    g_close(lock, NULL);
+#endif
+}
+
+/* Merge preferences with the latest disk revision and retry on a concurrent save. */
+static gboolean save_preferences(Editor *editor)
+{
     g_autofree char *path = g_build_filename(editor->config_dir, "preferences.ini", NULL);
-    if (!g_key_file_save_to_file(editor->preferences, path, &error))
-        show_error(editor, "Could not save preferences", error->message);
+    g_autofree char *lock_path = g_build_filename(editor->config_dir, "preferences.lock", NULL);
+    PreferencesLock lock = lock_preferences(lock_path);
+    if (lock == INVALID_PREFERENCES_LOCK) {
+        show_error(editor, "Could not save preferences", "Could not lock the preference file.");
+        return FALSE;
+    }
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    g_autoptr(GError) error = NULL;
+    for (guint attempt = 0; attempt < 3; ++attempt) {
+        g_clear_error(&error);
+        g_autoptr(GKeyFile) latest = g_key_file_new();
+        g_autofree char *contents = NULL;
+        g_autofree char *etag = NULL;
+        gsize length;
+        if (g_file_load_contents(file, NULL, &contents, &length, &etag, &error)) {
+            if (!g_key_file_load_from_data(latest, contents, length, G_KEY_FILE_KEEP_COMMENTS, &error))
+                break;
+        } else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+            break;
+        } else {
+            g_clear_error(&error);
+        }
+        merge_preferences(latest, editor->preferences, editor->saved_preferences);
+        g_autofree char *data = g_key_file_to_data(latest, &length, NULL);
+        if (g_file_replace_contents(file, data, length, etag, FALSE, G_FILE_CREATE_PRIVATE,
+                                    NULL, NULL, &error)) {
+            g_autofree char *snapshot = g_key_file_to_data(editor->preferences, &length, NULL);
+            g_key_file_unref(editor->saved_preferences);
+            editor->saved_preferences = g_key_file_new();
+            g_key_file_load_from_data(editor->saved_preferences, snapshot, length, G_KEY_FILE_NONE, NULL);
+            unlock_preferences(lock);
+            return TRUE;
+        }
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+            break;
+    }
+    unlock_preferences(lock);
+    show_error(editor, "Could not save preferences", error->message);
+    return FALSE;
 }
 
 /* Use the document background in the right gutter and scroll area. */
@@ -499,6 +618,21 @@ static gboolean document_modified(Document *doc)
            gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(doc->buffer));
 }
 
+/* Reserve enough space for the first four characters and an ellipsis. */
+static void set_tab_title(GtkWidget *label, const char *title)
+{
+    if (g_str_equal(gtk_label_get_text(GTK_LABEL(label)), title) &&
+        gtk_widget_get_allocated_width(label) > 1)
+        return;
+    gtk_label_set_text(GTK_LABEL(label), title);
+    g_autofree char *prefix = g_utf8_substring(title, 0, MIN(4, g_utf8_strlen(title, -1)));
+    g_autofree char *sample = g_strconcat(prefix, "…", NULL);
+    g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(label, sample);
+    int width;
+    pango_layout_get_pixel_size(layout, &width, NULL);
+    gtk_widget_set_size_request(label, width, -1);
+}
+
 /*
  * Synchronise the tab title, modified marker, tooltip, and active document
  * controls.
@@ -513,9 +647,10 @@ static void refresh_document(Document *doc)
     const char *modified = document_modified(doc) ? " •" : "";
     g_autofree char *title = language_name ? g_strdup_printf("%s (%s)%s", display, language_name, modified)
                                           : g_strdup_printf("%s%s", display, modified);
-    gtk_label_set_text(GTK_LABEL(doc->label), title);
+    set_tab_title(doc->label, title);
     g_autofree char *path = doc->file ? g_file_get_parse_name(doc->file) : NULL;
-    gtk_widget_set_tooltip_text(gtk_notebook_get_tab_label(editor->notebook, doc->page), path);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(doc->tab), path ? path : title);
+    schedule_tab_layout(editor);
 
     if (doc != current_document(editor))
         return;
@@ -575,6 +710,8 @@ static void select_document(Document *doc)
 {
     Editor *editor = doc->editor;
     gtk_notebook_set_current_page(editor->notebook, gtk_notebook_page_num(editor->notebook, doc->page));
+    if (doc->tab && gtk_widget_get_parent(GTK_WIDGET(doc->tab)))
+        gtk_flow_box_select_child(editor->tab_strip, doc->tab);
     gtk_widget_grab_focus(GTK_WIDGET(doc->view));
 }
 
@@ -863,11 +1000,65 @@ static void tab_closed(GtkButton *button, gpointer data)
     close_document(data);
 }
 
+/* Activate a document from the tab strip with the mouse or keyboard. */
+static void tab_activated(GtkFlowBox *strip, GtkFlowBoxChild *tab, gpointer data)
+{
+    (void)strip;
+    (void)data;
+    Document *doc = g_object_get_data(G_OBJECT(tab), "document");
+    if (doc)
+        select_document(doc);
+}
+
+static const GtkTargetEntry tab_drag_target[] = {
+    {"application/x-tarboedit-tab", GTK_TARGET_SAME_APP, 0}
+};
+
+/* Supply a marker for the in-process tab drag. */
+static void tab_drag_data(GtkWidget *widget, GdkDragContext *context, GtkSelectionData *selection,
+                          guint info, guint time, gpointer data)
+{
+    (void)widget;
+    (void)context;
+    (void)info;
+    (void)time;
+    (void)data;
+    const guchar marker = 1;
+    gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, &marker, 1);
+}
+
+/* Reorder the notebook after a tab is dropped on another tab in this window. */
+static void tab_drag_received(GtkWidget *widget, GdkDragContext *context, gint x, gint y,
+                              GtkSelectionData *selection, guint info, guint time, gpointer data)
+{
+    (void)widget;
+    (void)x;
+    (void)y;
+    (void)info;
+    Document *target = data;
+    GtkWidget *source = gtk_drag_get_source_widget(context);
+    GtkWidget *page = source ? g_object_get_data(G_OBJECT(source), "tarbo-tab-page") : NULL;
+    GtkNotebook *notebook = target->editor->notebook;
+    gboolean accepted = page && gtk_selection_data_get_length(selection) > 0 &&
+        gtk_notebook_page_num(notebook, page) >= 0;
+    if (accepted)
+        gtk_notebook_reorder_child(notebook, page, gtk_notebook_page_num(notebook, target->page));
+    gtk_drag_finish(context, accepted, FALSE, time);
+}
+
 /* Stop file callbacks before the page releases its child widgets. */
 static void document_page_destroyed(GtkWidget *page, gpointer data)
 {
     (void)page;
     Document *doc = data;
+    if (doc->tab) {
+        GtkWidget *events = gtk_bin_get_child(GTK_BIN(doc->tab));
+        if (events)
+            g_object_set_data(G_OBJECT(events), "tarbo-tab-page", NULL);
+        g_object_set_data(G_OBJECT(doc->tab), "document", NULL);
+        gtk_widget_destroy(GTK_WIDGET(doc->tab));
+        g_clear_object(&doc->tab);
+    }
     if (doc->line_ending_update) {
         g_source_remove(doc->line_ending_update);
         doc->line_ending_update = 0;
@@ -955,8 +1146,8 @@ static Document *new_document(Editor *editor)
 
     GtkWidget *tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     doc->label = gtk_label_new("Untitled");
-    gtk_label_set_ellipsize(GTK_LABEL(doc->label), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_label_set_width_chars(GTK_LABEL(doc->label), 18);
+    gtk_label_set_ellipsize(GTK_LABEL(doc->label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_width_chars(GTK_LABEL(doc->label), 4);
     gtk_label_set_max_width_chars(GTK_LABEL(doc->label), 48);
     GtkWidget *close = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_MENU);
     gtk_button_set_relief(GTK_BUTTON(close), GTK_RELIEF_NONE);
@@ -973,10 +1164,21 @@ static Document *new_document(Editor *editor)
     gtk_event_box_set_visible_window(GTK_EVENT_BOX(tab_events), FALSE);
     gtk_container_add(GTK_CONTAINER(tab_events), tab);
     g_signal_connect(tab_events, "button-press-event", G_CALLBACK(tab_context_menu), doc);
-    gtk_widget_show_all(tab_events);
+    g_object_set_data(G_OBJECT(tab_events), "tarbo-tab-page", doc->page);
+    gtk_drag_source_set(tab_events, GDK_BUTTON1_MASK, tab_drag_target,
+                        G_N_ELEMENTS(tab_drag_target), GDK_ACTION_MOVE);
+    gtk_drag_dest_set(tab_events, GTK_DEST_DEFAULT_ALL, tab_drag_target,
+                      G_N_ELEMENTS(tab_drag_target), GDK_ACTION_MOVE);
+    g_signal_connect(tab_events, "drag-data-get", G_CALLBACK(tab_drag_data), NULL);
+    g_signal_connect(tab_events, "drag-data-received", G_CALLBACK(tab_drag_received), doc);
+
+    doc->tab = GTK_FLOW_BOX_CHILD(g_object_ref_sink(gtk_flow_box_child_new()));
+    g_object_set_data(G_OBJECT(doc->tab), "document", doc);
+    gtk_container_add(GTK_CONTAINER(doc->tab), tab_events);
     gtk_widget_show_all(doc->page);
-    gtk_notebook_append_page(editor->notebook, doc->page, tab_events);
-    gtk_notebook_set_tab_reorderable(editor->notebook, doc->page, TRUE);
+    gtk_notebook_append_page(editor->notebook, doc->page, NULL);
+    gtk_flow_box_insert(editor->tab_strip, GTK_WIDGET(doc->tab), -1);
+    gtk_widget_show_all(GTK_WIDGET(doc->tab));
     apply_scheme(doc);
     select_document(doc);
     refresh_document(doc);
@@ -1516,9 +1718,79 @@ static void open_file(Editor *editor, GFile *file, gboolean new_tab, TextEncodin
 #define RECOVERY_TEXT_LIMIT ((gsize)64 * 1024 * 1024)
 #define PREVIOUS_SESSION "previous-session.ini"
 #define RECOVERY_SESSION "recovery-session.ini"
+#define RECOVERY_PREFIX "recovery-session-"
+
+/* Give each process its own checkpoint filename, including single-instance launches. */
+static char *instance_recovery_name(void)
+{
+#ifdef G_OS_WIN32
+    guint32 pid = GetCurrentProcessId();
+#else
+    guint32 pid = (guint32)getpid();
+#endif
+    return g_strdup_printf(RECOVERY_PREFIX "%u.ini", pid);
+}
+
+/* Skip checkpoints still owned by a live process. */
+static gboolean recovery_owner_alive(guint32 pid)
+{
+#ifdef G_OS_WIN32
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process)
+        return GetLastError() != ERROR_INVALID_PARAMETER;
+    DWORD result = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return result != WAIT_OBJECT_0;
+#else
+    return pid <= G_MAXINT && (kill((pid_t)pid, 0) == 0 || errno != ESRCH);
+#endif
+}
+
+/* Choose the newest abandoned checkpoint or the legacy single-window file. */
+static char *find_abandoned_recovery(Editor *editor)
+{
+    g_autoptr(GDir) dir = g_dir_open(editor->config_dir, 0, NULL);
+    const char *name;
+    char *best = NULL;
+    GStatBuf newest = {0};
+    while (dir && (name = g_dir_read_name(dir))) {
+        if (g_str_has_prefix(name, RECOVERY_PREFIX)) {
+            const char *digits = name + strlen(RECOVERY_PREFIX);
+            char *end;
+            guint64 pid = g_ascii_strtoull(digits, &end, 10);
+            if (!g_ascii_isdigit(*digits) || !pid || pid > G_MAXUINT32 ||
+                !g_str_equal(end, ".ini") ||
+                (!g_str_equal(name, editor->recovery_name) && recovery_owner_alive(pid)))
+                continue;
+        } else if (!g_str_equal(name, RECOVERY_SESSION)) {
+            continue;
+        }
+        g_autofree char *path = g_build_filename(editor->config_dir, name, NULL);
+        GStatBuf metadata;
+        if (g_stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode) &&
+            (!best || metadata.st_mtime > newest.st_mtime)) {
+            g_free(best);
+            best = g_strdup(name);
+            newest = metadata;
+        }
+    }
+    return best;
+}
+
+/* Remove a recovered file only after a replacement checkpoint is published. */
+static void remove_recovered_checkpoint(Editor *editor)
+{
+    if (!editor->recovered_name)
+        return;
+    if (!g_str_equal(editor->recovered_name, editor->recovery_name)) {
+        g_autofree char *path = g_build_filename(editor->config_dir, editor->recovered_name, NULL);
+        g_unlink(path);
+    }
+    g_clear_pointer(&editor->recovered_name, g_free);
+}
 
 /* Capture the tab settings and, for crash recovery, an optional dirty snapshot. */
-static void capture_tab(GKeyFile *session, const char *group, Document *doc, gsize *remaining)
+static char *capture_tab(GKeyFile *session, const char *group, Document *doc, gsize *remaining)
 {
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(doc->buffer);
     GtkTextIter cursor;
@@ -1537,7 +1809,11 @@ static void capture_tab(GKeyFile *session, const char *group, Document *doc, gsi
     g_key_file_set_boolean(session, group, "Whitespace", gtk_source_space_drawer_get_enable_matrix(
         gtk_source_view_get_space_drawer(doc->view)));
     if (!remaining || !document_modified(doc))
-        return;
+        return NULL;
+    if ((gsize)gtk_text_buffer_get_char_count(buffer) > MIN(DOCUMENT_LIMIT, *remaining)) {
+        g_key_file_set_boolean(session, "Session", "OmittedEdits", TRUE);
+        return NULL;
+    }
 
     GtkTextIter start, end;
     gtk_text_buffer_get_bounds(buffer, &start, &end);
@@ -1545,17 +1821,17 @@ static void capture_tab(GKeyFile *session, const char *group, Document *doc, gsi
     gsize size = strlen(text);
     if (size > DOCUMENT_LIMIT || size > *remaining) {
         g_key_file_set_boolean(session, "Session", "OmittedEdits", TRUE);
-        return;
+        return NULL;
     }
     *remaining -= size;
-    g_key_file_set_string(session, group, "Edits", text);
     if (doc->etag)
         g_key_file_set_string(session, group, "ETag", doc->etag);
     g_key_file_set_integer(session, group, "Encoding", doc->encoding);
+    return g_steal_pointer(&text);
 }
 
-/* Atomically replace the private session file so a crash cannot leave a partial checkpoint. */
-static gboolean write_session(Editor *editor, const char *name, gboolean recoverable)
+/* Collect session metadata and snapshot the recovery text on the GTK thread. */
+static GKeyFile *snapshot_session(Editor *editor, GPtrArray *edits)
 {
     g_autoptr(GKeyFile) session = g_key_file_new();
     gsize remaining = RECOVERY_TEXT_LIMIT;
@@ -1563,34 +1839,134 @@ static gboolean write_session(Editor *editor, const char *name, gboolean recover
     int active = -1;
     for (int i = 0; i < gtk_notebook_get_n_pages(editor->notebook) && count < SESSION_TAB_LIMIT; ++i) {
         Document *doc = document_at(editor, i);
-        if (!doc || (!doc->file && (!recoverable || is_pristine_blank(doc))))
+        if (!doc || (!doc->file && (!edits || is_pristine_blank(doc))))
             continue;
         if (doc == current_document(editor))
             active = count;
         g_autofree char *group = g_strdup_printf("Tab %d", count++);
-        capture_tab(session, group, doc, recoverable ? &remaining : NULL);
+        char *text = capture_tab(session, group, doc, edits ? &remaining : NULL);
+        if (edits)
+            g_ptr_array_add(edits, text);
     }
     g_key_file_set_integer(session, "Session", "Count", count);
     g_key_file_set_integer(session, "Session", "Active", active);
-    g_autofree char *path = g_build_filename(editor->config_dir, name, NULL);
-    g_autoptr(GFile) file = g_file_new_for_path(path);
+    return g_steal_pointer(&session);
+}
+
+/* Serialize and atomically write a private session file. */
+static gboolean save_session_data(GKeyFile *session, GFile *file, GCancellable *cancel, GError **error)
+{
     gsize size;
     g_autofree char *data = g_key_file_to_data(session, &size, NULL);
+    return g_file_replace_contents(file, data, size, NULL, FALSE,
+        G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION, NULL, cancel, error);
+}
+
+/* Save the tab metadata for Restore Previous Session on normal exit. */
+static gboolean write_session(Editor *editor, const char *name)
+{
+    g_autoptr(GKeyFile) session = snapshot_session(editor, NULL);
+    g_autofree char *path = g_build_filename(editor->config_dir, name, NULL);
+    g_autoptr(GFile) file = g_file_new_for_path(path);
     g_autoptr(GError) error = NULL;
-    if (g_file_replace_contents(file, data, size, NULL, FALSE,
-        G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION, NULL, NULL, &error))
+    if (save_session_data(session, file, NULL, &error))
         return TRUE;
     g_warning("Could not save %s: %s", name, error->message);
     return FALSE;
 }
 
-/* Write the current recovery checkpoint once the editor has had time to coalesce edits. */
+typedef struct {
+    GKeyFile *session;
+    GPtrArray *edits;
+    char *stage;
+    gboolean staged;
+} RecoveryWrite;
+
+/* Release a snapshot and remove any unpublished staging file. */
+static void recovery_write_free(gpointer data)
+{
+    RecoveryWrite *write = data;
+    g_key_file_unref(write->session);
+    g_ptr_array_unref(write->edits);
+    if (write->staged)
+        g_unlink(write->stage);
+    g_free(write->stage);
+    g_free(write);
+}
+
+/* Serialize modified text and stage the recovery file off the GTK thread. */
+static void recovery_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    RecoveryWrite *write = data;
+    g_autoptr(GError) error = NULL;
+    for (guint i = 0; i < write->edits->len; ++i) {
+        if (g_task_return_error_if_cancelled(task))
+            return;
+        const char *text = g_ptr_array_index(write->edits, i);
+        if (text) {
+            g_autofree char *group = g_strdup_printf("Tab %u", i);
+            g_key_file_set_string(write->session, group, "Edits", text);
+        }
+    }
+    int fd = g_mkstemp(write->stage);
+    if (fd < 0) {
+        g_task_return_new_error(task, G_IO_ERROR, g_io_error_from_errno(errno),
+                                "Could not stage recovery data: %s", g_strerror(errno));
+        return;
+    }
+    write->staged = TRUE;
+    if (!g_close(fd, &error)) {
+        g_task_return_error(task, g_steal_pointer(&error));
+        return;
+    }
+    g_autoptr(GFile) file = g_file_new_for_path(write->stage);
+    if (!save_session_data(write->session, file, cancel, &error))
+        g_task_return_error(task, g_steal_pointer(&error));
+    else
+        g_task_return_boolean(task, TRUE);
+}
+
+/* Publish only to this instance's checkpoint and only while it is running. */
+static void recovery_finished(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    GTask *task = G_TASK(result);
+    if (g_cancellable_is_cancelled(g_task_get_cancellable(task)))
+        return;
+
+    Editor *editor = data;
+    g_clear_object(&editor->session_write);
+    g_autoptr(GError) error = NULL;
+    if (!g_task_propagate_boolean(task, &error)) {
+        g_warning("Could not save recovery checkpoint: %s", error->message);
+        return;
+    }
+    RecoveryWrite *write = g_task_get_task_data(task);
+    g_autofree char *path = g_build_filename(editor->config_dir, editor->recovery_name, NULL);
+    if (g_rename(write->stage, path) == 0)
+        remove_recovered_checkpoint(editor);
+    else
+        g_warning("Could not publish recovery checkpoint: %s", g_strerror(errno));
+}
+
+/* Coalesce edits and keep at most one recovery writer active per process. */
 static gboolean checkpoint_session(gpointer data)
 {
     Editor *editor = data;
+    if (editor->session_write)
+        return G_SOURCE_CONTINUE;
     editor->session_checkpoint = 0;
-    if (editor->window && !editor->restoring_session)
-        write_session(editor, RECOVERY_SESSION, TRUE);
+    if (!editor->window || editor->restoring_session)
+        return G_SOURCE_REMOVE;
+    RecoveryWrite *write = g_new0(RecoveryWrite, 1);
+    write->edits = g_ptr_array_new_with_free_func(g_free);
+    write->session = snapshot_session(editor, write->edits);
+    write->stage = g_build_filename(editor->config_dir, ".recovery-XXXXXX", NULL);
+    editor->session_write = g_cancellable_new();
+    g_autoptr(GTask) task = g_task_new(NULL, editor->session_write, recovery_finished, editor);
+    g_task_set_task_data(task, write, recovery_write_free);
+    g_task_run_in_thread(task, recovery_worker);
     return G_SOURCE_REMOVE;
 }
 
@@ -1704,7 +2080,8 @@ static void restore_session(Editor *editor, GKeyFile *session, gboolean recovery
 /* Present a crash checkpoint before any new edits can replace it. */
 static void offer_crash_recovery(Editor *editor)
 {
-    g_autoptr(GKeyFile) session = read_session(editor, RECOVERY_SESSION);
+    g_autofree char *name = find_abandoned_recovery(editor);
+    g_autoptr(GKeyFile) session = name ? read_session(editor, name) : NULL;
     if (session && g_key_file_get_integer(session, "Session", "Count", NULL) > 0) {
         GtkWidget *dialog = gtk_message_dialog_new(window(editor), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
             GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Restore the previous working session?");
@@ -1720,10 +2097,11 @@ static void offer_crash_recovery(Editor *editor)
         gtk_widget_destroy(dialog);
         if (!editor->window)
             return;
-        if (response == GTK_RESPONSE_ACCEPT)
+        if (response == GTK_RESPONSE_ACCEPT) {
+            editor->recovered_name = g_strdup(name);
             restore_session(editor, session, TRUE);
-        else if (response == GTK_RESPONSE_REJECT) {
-            g_autofree char *path = g_build_filename(editor->config_dir, RECOVERY_SESSION, NULL);
+        } else if (response == GTK_RESPONSE_REJECT) {
+            g_autofree char *path = g_build_filename(editor->config_dir, name, NULL);
             g_unlink(path);
         } else {
             /* A closed prompt leaves the checkpoint available for the next launch. */
@@ -1955,6 +2333,109 @@ static void drag_received(GtkWidget *widget, GdkDragContext *context, gint x, gi
     apply_dropped_text(buffer, action, text);
 }
 
+/* Keep wrapped tabs in notebook order after a drag or a tab close. */
+static gint compare_tabs(GtkFlowBoxChild *left, GtkFlowBoxChild *right, gpointer data)
+{
+    GtkNotebook *notebook = data;
+    Document *a = g_object_get_data(G_OBJECT(left), "document");
+    Document *b = g_object_get_data(G_OBJECT(right), "document");
+    if (!a || !b)
+        return (a != NULL) - (b != NULL);
+    return gtk_notebook_page_num(notebook, a->page) - gtk_notebook_page_num(notebook, b->page);
+}
+
+/* Distribute the tabs across the fewest rows their minimum width allows. */
+static guint tabs_per_row(guint count, int width, int minimum, int spacing)
+{
+    return MIN(count, (guint)MAX(1, (width + spacing) / (minimum + spacing)));
+}
+
+/* Size the wrapped tab strip without letting it consume the editor viewport. */
+static gboolean layout_tabs(gpointer data)
+{
+    Editor *editor = data;
+    editor->tab_layout_idle = 0;
+    if (!editor->window || gtk_widget_in_destruction(editor->window))
+        return G_SOURCE_REMOVE;
+    int count = gtk_notebook_get_n_pages(editor->notebook);
+    int width = gtk_widget_get_allocated_width(GTK_WIDGET(editor->tab_scroll));
+    int height = gtk_widget_get_allocated_height(editor->window);
+    if (!count || width <= 1 || height <= 1)
+        return G_SOURCE_REMOVE;
+
+    int minimum = 1, row_height = 1;
+    for (int i = 0; i < count; ++i) {
+        Document *doc = document_at(editor, i);
+        if (!doc || !doc->tab)
+            continue;
+        int tab_width, tab_height;
+        gtk_widget_get_preferred_width(GTK_WIDGET(doc->tab), &tab_width, NULL);
+        gtk_widget_get_preferred_height(GTK_WIDGET(doc->tab), &tab_height, NULL);
+        minimum = MAX(minimum, tab_width);
+        row_height = MAX(row_height, tab_height);
+    }
+    int column_gap = gtk_flow_box_get_column_spacing(editor->tab_strip);
+    int row_gap = gtk_flow_box_get_row_spacing(editor->tab_strip);
+    guint columns = tabs_per_row(count, width, minimum, column_gap);
+    guint previous_columns = gtk_flow_box_get_min_children_per_line(editor->tab_strip);
+    if (columns > previous_columns)
+        gtk_flow_box_set_max_children_per_line(editor->tab_strip, columns);
+    if (columns != previous_columns)
+        gtk_flow_box_set_min_children_per_line(editor->tab_strip, columns);
+    if (columns < previous_columns)
+        gtk_flow_box_set_max_children_per_line(editor->tab_strip, columns);
+
+    guint rows = ((guint)count - 1) / columns + 1;
+    /* Leave at least two thirds of the window for editing when tabs overflow. */
+    guint fit = MAX(1, (height / 3 + row_gap) / (row_height + row_gap));
+    /* A vertical scrollbar's theme minimum can make a single tab row taller. */
+    GtkPolicyType vertical = rows > fit ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL;
+    GtkPolicyType current_vertical;
+    gtk_scrolled_window_get_policy(editor->tab_scroll, NULL, &current_vertical);
+    if (vertical != current_vertical)
+        gtk_scrolled_window_set_policy(editor->tab_scroll, GTK_POLICY_EXTERNAL, vertical);
+    int shown_height = MIN(rows, fit) * (row_height + row_gap) - row_gap;
+    if (gtk_scrolled_window_get_min_content_height(editor->tab_scroll) != shown_height) {
+        gtk_scrolled_window_set_min_content_height(editor->tab_scroll, -1);
+        gtk_scrolled_window_set_max_content_height(editor->tab_scroll, shown_height);
+        gtk_scrolled_window_set_min_content_height(editor->tab_scroll, shown_height);
+    }
+
+    GdkWindow *surface = gtk_widget_get_window(editor->window);
+    gboolean fullscreen = surface && (gdk_window_get_state(surface) & GDK_WINDOW_STATE_FULLSCREEN);
+    if (rows > fit && !fullscreen && !editor->tab_fullscreen_requested) {
+        editor->tab_fullscreen_requested = TRUE;
+        gtk_window_fullscreen(window(editor));
+    } else if (rows <= fit && !fullscreen) {
+        editor->tab_fullscreen_requested = FALSE;
+    }
+
+    Document *active = current_document(editor);
+    int y;
+    if (active && active->tab && gtk_widget_translate_coordinates(GTK_WIDGET(active->tab),
+            GTK_WIDGET(editor->tab_strip), 0, 0, NULL, &y)) {
+        GtkAdjustment *scroll = gtk_scrolled_window_get_vadjustment(editor->tab_scroll);
+        gtk_adjustment_clamp_page(scroll, y, y + gtk_widget_get_allocated_height(GTK_WIDGET(active->tab)));
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* Coalesce size and tab updates until GTK has finished allocating widgets. */
+static void schedule_tab_layout(Editor *editor)
+{
+    if (editor->tab_scroll && editor->window && !gtk_widget_in_destruction(editor->window) &&
+        !editor->tab_layout_idle)
+        editor->tab_layout_idle = g_idle_add(layout_tabs, editor);
+}
+
+/* Recalculate the rows on resize, maximization, and fullscreen changes. */
+static void tab_area_resized(GtkWidget *widget, GtkAllocation *allocation, gpointer data)
+{
+    (void)widget;
+    (void)allocation;
+    schedule_tab_layout(data);
+}
+
 /* Update the close commands after the tab count or active position changes. */
 static void update_tab_actions(GtkNotebook *notebook, GtkWidget *page, guint index, gpointer data)
 {
@@ -1964,6 +2445,7 @@ static void update_tab_actions(GtkNotebook *notebook, GtkWidget *page, guint ind
     if (!editor->window || gtk_widget_in_destruction(editor->window))
         return;
 
+    schedule_tab_layout(editor);
     int current = gtk_notebook_get_current_page(notebook);
     int count = gtk_notebook_get_n_pages(notebook);
     const struct {
@@ -1987,10 +2469,25 @@ static void page_switched(GtkNotebook *notebook, GtkWidget *page, guint index, g
 {
     (void)notebook;
     (void)index;
-    Document *doc = g_object_get_data(G_OBJECT(page), "document");
+    Editor *editor = data;
+    if (!editor->window || gtk_widget_in_destruction(editor->window))
+        return;
+    Document *doc = current_document(editor);
+    if (doc && doc->tab && gtk_widget_get_parent(GTK_WIDGET(doc->tab)))
+        gtk_flow_box_select_child(editor->tab_strip, doc->tab);
+    doc = g_object_get_data(G_OBJECT(page), "document");
     if (doc)
         refresh_document(doc);
-    schedule_session_checkpoint(data);
+    schedule_session_checkpoint(editor);
+}
+
+/* Synchronize the strip order after the notebook moves a page. */
+static void page_reordered(GtkNotebook *notebook, GtkWidget *page, guint index, gpointer data)
+{
+    Editor *editor = data;
+    if (editor->window && !gtk_widget_in_destruction(editor->window))
+        gtk_flow_box_invalidate_sort(editor->tab_strip);
+    page_switched(notebook, page, index, editor);
 }
 
 /* Bind an accelerator string to a detailed GTK action name. */
@@ -2326,23 +2823,23 @@ static void apply_chrome(Editor *editor, gboolean dark)
         "scrolledwindow.tarbo-document-scroll, textview.tarbo-document {"
         "  outline-color: @tarbo_editor_frame;"
         "}"
-        "notebook.tarbo-tabs > header {"
+        "flowbox.tarbo-tab-strip {"
         "  background-image: none; background-color: @tarbo_surface; border-color: @tarbo_stroke;"
         "}"
-        "notebook.tarbo-tabs > header tab {"
-        "  min-height: 21px; padding: 1px 7px;"
+        "flowbox.tarbo-tab-strip > flowboxchild {"
+        "  min-height: 20px; padding: 0 7px;"
         "  background-image: none; background-color: @tarbo_panel; color: @tarbo_text;"
         "  border-color: @tarbo_stroke; box-shadow: none; text-shadow: none;"
         "}"
-        "notebook.tarbo-tabs > header tab:checked {"
+        "flowbox.tarbo-tab-strip > flowboxchild:selected {"
         "  background-color: @tarbo_hover; box-shadow: inset 0 -2px #6489bb;"
         "}"
-        "notebook.tarbo-tabs > header tab button {"
+        "flowbox.tarbo-tab-strip > flowboxchild button {"
         "  min-height: 16px; min-width: 16px; padding: 0 2px; margin: 0;"
         "  background-image: none; background-color: transparent; color: @tarbo_text;"
         "  border-color: transparent; box-shadow: none; -gtk-icon-shadow: none;"
         "}"
-        "notebook.tarbo-tabs > header tab button:hover { background-color: @tarbo_control; }",
+        "flowbox.tarbo-tab-strip > flowboxchild button:hover { background-color: @tarbo_control; }",
         surface, panel, control, hover, stroke, editor_frame, text, header_bg, header_fg);
     const char *profile_css =
         "window.tarbo-profile-dialog, window.tarbo-drop-dialog, .tarbo-profile-dialog .dialog-vbox,"
@@ -2848,9 +3345,13 @@ static gboolean window_closing(GtkWidget *widget, GdkEvent *event, gpointer data
     }
     if (active && gtk_notebook_page_num(editor->notebook, active) >= 0)
         gtk_notebook_set_current_page(editor->notebook, gtk_notebook_page_num(editor->notebook, active));
-    if (write_session(editor, PREVIOUS_SESSION, FALSE) && editor->session_ready) {
-        g_autofree char *path = g_build_filename(editor->config_dir, RECOVERY_SESSION, NULL);
+    if (editor->session_write)
+        g_cancellable_cancel(editor->session_write);
+    g_clear_object(&editor->session_write);
+    if (write_session(editor, PREVIOUS_SESSION) && editor->session_ready) {
+        g_autofree char *path = g_build_filename(editor->config_dir, editor->recovery_name, NULL);
         g_unlink(path);
+        remove_recovered_checkpoint(editor);
     }
     editor->session_ready = FALSE;
     return FALSE;
@@ -2865,6 +3366,16 @@ static void window_destroyed(GtkWidget *widget, gpointer data)
     g_clear_object(&editor->zoom_css);
     g_clear_object(&editor->css);
     g_clear_object(&editor->recent_files);
+    if (editor->session_write)
+        g_cancellable_cancel(editor->session_write);
+    g_clear_object(&editor->session_write);
+    if (editor->tab_layout_idle) {
+        g_source_remove(editor->tab_layout_idle);
+        editor->tab_layout_idle = 0;
+    }
+    editor->tab_scroll = NULL;
+    editor->tab_strip = NULL;
+    editor->tab_fullscreen_requested = FALSE;
     editor->window = NULL;
 }
 
@@ -3319,6 +3830,20 @@ static void file_defaults_action(GSimpleAction *action, GVariant *parameter, gpo
 }
 #endif
 
+/* Change how future launches register with GTK. */
+static void change_multiple_instances(GSimpleAction *action, GVariant *value, gpointer data)
+{
+    Editor *editor = data;
+    g_autoptr(GVariant) old_state = g_action_get_state(G_ACTION(action));
+    gboolean previous = g_variant_get_boolean(old_state);
+    g_key_file_set_boolean(editor->preferences, "General", "AllowMultipleInstances",
+                           g_variant_get_boolean(value));
+    if (save_preferences(editor))
+        g_simple_action_set_state(action, value);
+    else
+        g_key_file_set_boolean(editor->preferences, "General", "AllowMultipleInstances", previous);
+}
+
 /* Register the Tools menu and the five otherwise unmodified function keys. */
 static GtkWidget *build_tools_button(Editor *editor)
 {
@@ -3330,7 +3855,11 @@ static GtkWidget *build_tools_button(Editor *editor)
     g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(run));
 
     g_autoptr(GMenu) menu = g_menu_new();
-    g_menu_append(menu, "Configure Shell Commands…", "win.configure-shell-commands");
+    g_autoptr(GSimpleAction) multiple = g_simple_action_new_stateful("allow-multiple-instances", NULL,
+        g_variant_new_boolean(g_key_file_get_boolean(editor->preferences, "General", "AllowMultipleInstances", NULL)));
+    g_signal_connect(multiple, "change-state", G_CALLBACK(change_multiple_instances), editor);
+    g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(multiple));
+    g_menu_append(menu, "Allow multiple instances of TurboEdit", "win.allow-multiple-instances");
 #ifdef TARBOEDIT_LINUX_DEFAULTS
     if (file_defaults_available()) {
         g_autoptr(GSimpleAction) defaults = g_simple_action_new("file-defaults", NULL);
@@ -3340,6 +3869,7 @@ static GtkWidget *build_tools_button(Editor *editor)
     }
 #endif
     g_autoptr(GMenu) commands = g_menu_new();
+    g_menu_append(commands, "Configure Shell Commands…", "win.configure-shell-commands");
     for (int number = 5; number <= 9; ++number) {
         g_autofree char *key = g_strdup_printf("F%d", number);
         g_autofree char *label = g_strdup_printf("Run %s Command", key);
@@ -3491,10 +4021,26 @@ static void build_window(Editor *editor)
 
     editor->notebook = GTK_NOTEBOOK(gtk_notebook_new());
     gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(editor->notebook)), "tarbo-tabs");
-    gtk_notebook_set_scrollable(editor->notebook, TRUE);
+    gtk_notebook_set_show_tabs(editor->notebook, FALSE);
+
+    editor->tab_scroll = GTK_SCROLLED_WINDOW(gtk_scrolled_window_new(NULL, NULL));
+    gtk_scrolled_window_set_policy(editor->tab_scroll, GTK_POLICY_EXTERNAL, GTK_POLICY_EXTERNAL);
+    gtk_scrolled_window_set_propagate_natural_height(editor->tab_scroll, TRUE);
+    editor->tab_strip = GTK_FLOW_BOX(gtk_flow_box_new());
+    gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(editor->tab_strip)), "tarbo-tab-strip");
+    gtk_widget_set_halign(GTK_WIDGET(editor->tab_strip), GTK_ALIGN_START);
+    gtk_flow_box_set_column_spacing(editor->tab_strip, 2);
+    gtk_flow_box_set_row_spacing(editor->tab_strip, 2);
+    gtk_flow_box_set_selection_mode(editor->tab_strip, GTK_SELECTION_SINGLE);
+    gtk_flow_box_set_sort_func(editor->tab_strip, compare_tabs, editor->notebook, NULL);
+    gtk_container_add(GTK_CONTAINER(editor->tab_scroll), GTK_WIDGET(editor->tab_strip));
+    gtk_box_pack_start(GTK_BOX(layout), GTK_WIDGET(editor->tab_scroll), FALSE, FALSE, 0);
+    g_signal_connect(editor->tab_strip, "child-activated", G_CALLBACK(tab_activated), editor);
+    g_signal_connect(editor->window, "size-allocate", G_CALLBACK(tab_area_resized), editor);
+    g_signal_connect(editor->tab_scroll, "size-allocate", G_CALLBACK(tab_area_resized), editor);
     gtk_box_pack_start(GTK_BOX(layout), GTK_WIDGET(editor->notebook), TRUE, TRUE, 0);
     g_signal_connect_after(editor->notebook, "switch-page", G_CALLBACK(page_switched), editor);
-    g_signal_connect_after(editor->notebook, "page-reordered", G_CALLBACK(page_switched), editor);
+    g_signal_connect_after(editor->notebook, "page-reordered", G_CALLBACK(page_reordered), editor);
     const char *tab_signals[] = {"switch-page", "page-reordered", "page-added", "page-removed"};
     for (guint i = 0; i < G_N_ELEMENTS(tab_signals); ++i)
         g_signal_connect_after(editor->notebook, tab_signals[i], G_CALLBACK(update_tab_actions), editor);
@@ -3601,8 +4147,14 @@ int main(int argc, char **argv)
         g_mkdir_with_parents(editor.scheme_dir, 0700) < 0)
         g_warning("Could not create the TarboEdit profile folders in %s", editor.config_dir);
     editor.preferences = g_key_file_new();
+    editor.saved_preferences = g_key_file_new();
+    editor.recovery_name = instance_recovery_name();
     g_autofree char *path = g_build_filename(editor.config_dir, "preferences.ini", NULL);
     g_key_file_load_from_file(editor.preferences, path, G_KEY_FILE_NONE, NULL);
+    gsize preferences_length;
+    g_autofree char *preferences_snapshot = g_key_file_to_data(editor.preferences, &preferences_length, NULL);
+    g_key_file_load_from_data(editor.saved_preferences, preferences_snapshot, preferences_length,
+                              G_KEY_FILE_NONE, NULL);
 
     editor.schemes = gtk_source_style_scheme_manager_new();
     gtk_source_style_scheme_manager_prepend_search_path(editor.schemes, editor.scheme_dir);
@@ -3612,7 +4164,10 @@ int main(int argc, char **argv)
         gtk_source_style_scheme_manager_prepend_search_path(editor.schemes, editor.generated_profiles);
     else
         g_warning("Could not prepare language profiles: %s", temporary_error->message);
-    editor.application = gtk_application_new("org.tarboedit.TarboEdit", G_APPLICATION_HANDLES_OPEN);
+    GApplicationFlags flags = G_APPLICATION_HANDLES_OPEN;
+    if (g_key_file_get_boolean(editor.preferences, "General", "AllowMultipleInstances", NULL))
+        flags |= G_APPLICATION_NON_UNIQUE;
+    editor.application = gtk_application_new("org.tarboedit.TarboEdit", flags);
     g_signal_connect(editor.application, "activate", G_CALLBACK(application_activate), &editor);
     g_signal_connect(editor.application, "open", G_CALLBACK(application_open), &editor);
     int result = g_application_run(G_APPLICATION(editor.application), argc, argv);
@@ -3621,6 +4176,9 @@ int main(int argc, char **argv)
     g_clear_object(&editor.languages);
     g_clear_object(&editor.schemes);
     g_key_file_unref(editor.preferences);
+    g_key_file_unref(editor.saved_preferences);
+    g_free(editor.recovery_name);
+    g_free(editor.recovered_name);
     if (editor.generated_profiles) {
         profile_remove_generated(editor.generated_profiles);
         g_rmdir(editor.generated_profiles);
