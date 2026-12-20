@@ -5,6 +5,8 @@
 void style_dialog(GtkWidget *dialog)
 {
     gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-profile-dialog");
+    if (GTK_IS_FILE_CHOOSER_DIALOG(dialog))
+        gtk_style_context_add_class(gtk_widget_get_style_context(dialog), "tarbo-file-dialog");
     GtkWindow *window = GTK_WINDOW(dialog);
     const char *title = gtk_window_get_title(window);
     if (!title || !*title)

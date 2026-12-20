@@ -2895,9 +2895,39 @@ static void apply_chrome(Editor *editor, gboolean dark)
         ".tarbo-profile-dialog textview.tarbo-command-editor > text > selection {"
         "  background-image: none; background-color: #355a8a; color: #ffffff;"
         "}";
+    /* File chooser surfaces use their own CSS nodes, including Other Locations. */
+    const char *chooser_css =
+        ".tarbo-file-dialog filechooser, .tarbo-file-dialog filechooser > box,"
+        ".tarbo-file-dialog filechooser box.dialog-vbox, .tarbo-file-dialog filechooser .background,"
+        ".tarbo-file-dialog filechooser stack, .tarbo-file-dialog filechooser paned,"
+        ".tarbo-file-dialog filechooser revealer,"
+        ".tarbo-file-dialog filechooser actionbar, .tarbo-file-dialog filechooser searchbar,"
+        ".tarbo-file-dialog filechooser .path-bar, .tarbo-file-dialog filechooser .pathbar,"
+        ".tarbo-file-dialog filechooser .view, .tarbo-file-dialog placesview,"
+        ".tarbo-file-dialog filechooser list, .tarbo-file-dialog placesview list {"
+        "  background-image: none; background-color: @tarbo_surface; color: @tarbo_text;"
+        "}"
+        ".tarbo-file-dialog filechooser box { background-image: none; background-color: transparent; }"
+        ".tarbo-file-dialog placessidebar, .tarbo-file-dialog placessidebar viewport,"
+        ".tarbo-file-dialog placessidebar list {"
+        "  background-image: none; background-color: @tarbo_panel; color: @tarbo_text;"
+        "}"
+        ".tarbo-file-dialog placessidebar row, .tarbo-file-dialog placesview row,"
+        ".tarbo-file-dialog placesview row label {"
+        "  background-image: none; background-color: transparent; color: @tarbo_text;"
+        "}"
+        ".tarbo-file-dialog placessidebar row:hover, .tarbo-file-dialog placesview row:hover,"
+        ".tarbo-file-dialog placessidebar row:selected, .tarbo-file-dialog placesview row:selected,"
+        ".tarbo-file-dialog filechooser treeview.view:selected {"
+        "  background-image: none; background-color: @tarbo_hover; color: @tarbo_text;"
+        "}"
+        ".tarbo-file-dialog filechooser paned > separator,"
+        ".tarbo-file-dialog placesview separator, .tarbo-file-dialog placessidebar separator {"
+        "  background-image: none; background-color: @tarbo_stroke; border-color: @tarbo_stroke;"
+        "}";
     const char *command_palette = dark ? "@define-color tarbo_command_bg #191c22;" :
                                         "@define-color tarbo_command_bg #ffffff;";
-    g_autofree char *all_css = g_strconcat(css, profile_css, command_palette, command_css, NULL);
+    g_autofree char *all_css = g_strconcat(css, profile_css, command_palette, command_css, chooser_css, NULL);
     g_autoptr(GError) error = NULL;
     if (!gtk_css_provider_load_from_data(editor->css, all_css, -1, &error))
         g_warning("Could not load TarboEdit window colours: %s", error->message);
