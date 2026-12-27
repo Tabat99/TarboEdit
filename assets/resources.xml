@@ -4,6 +4,17 @@
   <gresource prefix="/org/tarboedit/TarboEdit">
     <file alias="cat.png">assets/cat.png</file>
     <file compressed="true">License.txt</file>
+    <file alias="Mode7.txt" compressed="true">assets/Mode7.txt</file>
+    <file alias="licenses/English-UK.txt" compressed="true">assets/licenses/English-UK.txt</file>
+    <file alias="licenses/English-US.txt" compressed="true">assets/licenses/English-US.txt</file>
+    <file alias="licenses/GPL-2.txt" compressed="true">assets/licenses/GPL-2.txt</file>
+    <file alias="licenses/GPL-3.txt" compressed="true">assets/licenses/GPL-3.txt</file>
+    <file alias="licenses/GTK.txt" compressed="true">assets/licenses/GTK.txt</file>
+    <file alias="licenses/GtkSourceView.txt" compressed="true">assets/licenses/GtkSourceView.txt</file>
+    <file alias="licenses/Hunspell.txt" compressed="true">assets/licenses/Hunspell.txt</file>
+    <file alias="licenses/libarchive.txt" compressed="true">assets/licenses/libarchive.txt</file>
+    <file alias="dictionaries/en_GB.zip">dictionaries/hunspell-en_GB-ise-2026.02.25.zip</file>
+    <file alias="dictionaries/en_US.zip">dictionaries/hunspell-en_US-2026.02.25.zip</file>
     <file alias="mode7-smooth.ttf" compressed="true">assets/mode7-smooth.ttf</file>
     <file alias="tarboedit.svg">packaging/tarboedit.svg</file>
     <file alias="styles/dark-grey.xml" compressed="true">assets/styles/dark-grey.xml</file>
