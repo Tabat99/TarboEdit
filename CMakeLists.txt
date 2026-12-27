@@ -15,16 +15,44 @@ project(TarboEdit LANGUAGES C)
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK_SOURCE REQUIRED IMPORTED_TARGET gtksourceview-4>=4.0)
+pkg_check_modules(LIBARCHIVE REQUIRED IMPORTED_TARGET libarchive>=3.3)
+option(TARBOEDIT_ENABLE_SPELL_CHECK "Enable optional Hunspell dictionaries" ON)
+if(TARBOEDIT_ENABLE_SPELL_CHECK)
+    pkg_check_modules(HUNSPELL QUIET IMPORTED_TARGET hunspell>=1.6)
+    if(NOT HUNSPELL_FOUND)
+        message(STATUS "Hunspell not found; building without spelling engine (dictionary menu remains available)")
+    endif()
+endif()
 
 find_program(GLIB_COMPILE_RESOURCES glib-compile-resources)
 if(NOT GLIB_COMPILE_RESOURCES)
     message(FATAL_ERROR "glib-compile-resources is required to embed the About resources.")
 endif()
+set(additional_licensing_files
+    assets/licenses/English-UK.txt
+    assets/licenses/English-US.txt
+    assets/licenses/GPL-2.txt
+    assets/licenses/GPL-3.txt
+    assets/licenses/GTK.txt
+    assets/licenses/GtkSourceView.txt
+    assets/licenses/Hunspell.txt
+    assets/licenses/libarchive.txt)
+# Platform-independent bundled packs: the original ZIPs travel inside the
+# executable in every build, DEB, AppImage and Windows installer.
+set(bundled_dictionary_files
+    dictionaries/hunspell-en_GB-ise-2026.02.25.zip
+    dictionaries/hunspell-en_US-2026.02.25.zip)
+foreach(pack IN LISTS bundled_dictionary_files)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${pack}")
+        message(FATAL_ERROR "Missing bundled dictionary: ${pack}")
+    endif()
+endforeach()
 set(resources "${CMAKE_CURRENT_BINARY_DIR}/tarboedit-resources.c")
 add_custom_command(OUTPUT "${resources}"
     COMMAND "${GLIB_COMPILE_RESOURCES}" --generate-source --sourcedir "${CMAKE_CURRENT_SOURCE_DIR}"
         --target "${resources}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources.xml"
     DEPENDS assets/resources.xml assets/cat.png assets/mode7-smooth.ttf License.txt packaging/tarboedit.svg
+        assets/Mode7.txt ${additional_licensing_files} ${bundled_dictionary_files}
         assets/styles/dark-grey.xml assets/styles/black-white.xml
         assets/styles/green-mono.xml assets/styles/amber-mono.xml
     VERBATIM)
@@ -36,6 +64,8 @@ add_executable(tarboedit
     src/tabs.c src/tab-layout.c src/file-drop.c
     src/session.c src/session-storage.c src/file-io.c src/textfile.c src/bounded-file.c
     src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c
+    src/spell-check.c src/spell-dictionary.c src/editor-toast.c
+    src/dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c
     src/folding.c src/folding-limits.c src/hover-menu.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c src/search.c src/search-engine.c src/search-worker.c
     src/language-picker.c src/profile.c src/profile-safety.c src/udl-import.c src/shell-commands.c src/command-process.c
     "${resources}")
@@ -48,7 +78,11 @@ if(WIN32)
     target_sources(tarboedit PRIVATE "${icon_resource}")
 endif()
 set_target_properties(tarboedit PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
-target_link_libraries(tarboedit PRIVATE PkgConfig::GTK_SOURCE)
+target_link_libraries(tarboedit PRIVATE PkgConfig::GTK_SOURCE PkgConfig::LIBARCHIVE)
+if(TARBOEDIT_ENABLE_SPELL_CHECK AND HUNSPELL_FOUND)
+    target_link_libraries(tarboedit PRIVATE PkgConfig::HUNSPELL)
+    target_compile_definitions(tarboedit PRIVATE TARBOEDIT_HAVE_HUNSPELL)
+endif()
 if(WIN32)
     target_link_libraries(tarboedit PRIVATE gdi32)
 else()
@@ -75,6 +109,7 @@ if(NOT WIN32)
     install(FILES packaging/org.tarboedit.TarboEdit.metainfo.xml DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo")
 endif()
 install(FILES License.txt assets/Mode7.txt DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES ${additional_licensing_files} DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses")
 install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DOCDIR}/examples"
     PATTERN "demo.recipe" EXCLUDE PATTERN "recipe.lang" EXCLUDE PATTERN "recipe-dark.xml" EXCLUDE)
 
@@ -97,6 +132,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
         "libc6 (>= 2.34), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgtksourceview-4-0 (>= 4.0), libfontconfig1, libpangoft2-1.0-0")
+    # Resolve libarchive and optional Hunspell ABI dependencies for this distribution.
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
     include(CPack)
 endif()
 
@@ -104,6 +141,15 @@ endif()
 option(TARBOEDIT_BUILD_TESTS "Build TarboEdit regression tests" OFF)
 if(TARBOEDIT_BUILD_TESTS)
     enable_testing()
+    add_executable(tarboedit-test-dictionary-manager tests/test-dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c src/spell-dictionary.c src/bounded-file.c)
+    target_link_libraries(tarboedit-test-dictionary-manager PRIVATE PkgConfig::LIBARCHIVE)
+    add_executable(tarboedit-test-spell-dictionary tests/test-spell-dictionary.c src/spell-dictionary.c src/bounded-file.c)
+    if(TARBOEDIT_ENABLE_SPELL_CHECK AND HUNSPELL_FOUND)
+        target_link_libraries(tarboedit-test-dictionary-manager PRIVATE PkgConfig::HUNSPELL)
+        target_compile_definitions(tarboedit-test-dictionary-manager PRIVATE TARBOEDIT_HAVE_HUNSPELL)
+        target_link_libraries(tarboedit-test-spell-dictionary PRIVATE PkgConfig::HUNSPELL)
+        target_compile_definitions(tarboedit-test-spell-dictionary PRIVATE TARBOEDIT_HAVE_HUNSPELL)
+    endif()
     add_executable(tarboedit-test-command-process tests/test-command-process.c src/command-process.c)
     add_executable(tarboedit-test-bounded-file tests/test-bounded-file.c src/bounded-file.c)
     add_executable(tarboedit-test-bulk-edit tests/test-bulk-edit.c src/bulk-edit.c)
@@ -123,6 +169,7 @@ if(TARBOEDIT_BUILD_TESTS)
         target_link_libraries(tarboedit-test-appearance PRIVATE PkgConfig::FONTCONFIG)
     endif()
     foreach(test_target
+            tarboedit-test-spell-dictionary tarboedit-test-dictionary-manager
             tarboedit-test-command-process tarboedit-test-bounded-file tarboedit-test-tab-layout tarboedit-test-session-storage
             tarboedit-test-textfile tarboedit-test-search tarboedit-test-profile-safety tarboedit-test-folding-limits tarboedit-test-bulk-edit tarboedit-test-line-ops
             tarboedit-test-preferences tarboedit-test-appearance)
@@ -133,6 +180,11 @@ if(TARBOEDIT_BUILD_TESTS)
             target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic)
         endif()
     endforeach()
+    add_test(NAME dictionary-manager COMMAND tarboedit-test-dictionary-manager)
+    set_tests_properties(dictionary-manager PROPERTIES TIMEOUT 30
+        ENVIRONMENT "TARBOEDIT_TEST_DICTIONARY_DIR=${CMAKE_CURRENT_SOURCE_DIR}/dictionaries")
+    add_test(NAME spell-dictionary COMMAND tarboedit-test-spell-dictionary)
+    set_tests_properties(spell-dictionary PROPERTIES TIMEOUT 20)
     add_test(NAME command-process COMMAND tarboedit-test-command-process)
     add_test(NAME bounded-file COMMAND tarboedit-test-bounded-file)
     add_test(NAME bulk-edit COMMAND tarboedit-test-bulk-edit)

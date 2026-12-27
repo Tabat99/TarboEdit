@@ -3,7 +3,7 @@
 set -e
 
 set --
-for package in build-essential cmake pkg-config libgtksourceview-4-dev libfontconfig-dev; do
+for package in build-essential cmake pkg-config libgtksourceview-4-dev libfontconfig-dev libhunspell-dev libarchive-dev; do
     if [ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" != installed ]; then
         set -- "$@" "$package"
     fi

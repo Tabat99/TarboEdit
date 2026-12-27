@@ -8,7 +8,7 @@ for the current desktop session. Dark mode is enabled by default.
 <a href="TarboEdit01.png"><img src="TarboEdit01.png" alt="TarboEdit editor window" width="760"></a>
 
 [Features](#features) · [Build and run](#build-and-run) · [Build installers](#build-installers) ·
-[Editing](#editing) · [Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
+[Editing](#editing) · [Spelling](#spelling) · [Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
 [License](#license)
 
 ## Features
@@ -24,6 +24,8 @@ for the current desktop session. Dark mode is enabled by default.
   trailing whitespace, converting line endings, and toggling line comments.
 - **Per-tab word wrap and whitespace display**, configurable window controls
   and colours, fullscreen, and the optional Mode 7 font.
+- **Optional offline spell checking** for UK, US, Canadian and Australian English, with custom
+  dictionary packs, suggestions, and configurable underlines.
 - **Session restore and crash recovery**, with an in-tab notice when a file
   changes on disk.
 - **User-defined F5–F9 commands** with saved and shareable command sets. Uses
@@ -39,7 +41,7 @@ Run the build script from the project root on Linux Mint.
 ```
 
 The script checks for CMake, a C toolchain, pkg-config, and the GtkSourceView 4
-and Fontconfig development packages. It uses `sudo apt install` only if a
+and Fontconfig development packages, plus Hunspell for optional spell checking and libarchive for ZIP handling. It uses `sudo apt install` only if a
 dependency is missing. With the dependencies already installed, you can also
 build directly with CMake.
 
@@ -133,6 +135,8 @@ current file and encoding and can be undone in one step.
 **File → Tabs** can close the current tab, all tabs to its left or right,
 all other tabs, or all tabs. TarboEdit prompts about unsaved changes before
 closing any tabs in the group. Closing every tab leaves a blank document.
+
+Select the **+** button at the right of the tab bar to open a new blank tab.
 
 Tabs use their natural widths when space permits and shrink when needed, keeping at least the first four
 characters of longer names before the ellipsis. They wrap to additional rows
@@ -259,8 +263,8 @@ Lock on.
 Zoom applies to all document tabs during the current run.
 
 Choose **View → Editor Font → Mode 7** to use the font adapted from
-BeebEmMint's Teletext bitmap. TarboEdit maps UK Teletext symbols to their
-Unicode counterparts and supplies the full printable ASCII set for editing
+the BeebEm Teletext bitmap, based on the Mullard SAA5050 character design.
+TarboEdit maps UK Teletext symbols to their Unicode counterparts and supplies the full printable ASCII set for editing
 code. The choice applies to all tabs and is saved. **Default Monospace**
 switches back, and GTK can fall back to other fonts for characters outside
 the bundled face's coverage.
@@ -310,6 +314,81 @@ selected languages, and **Select a Language…**. The chooser groups languages
 by name, from **0-9** through **W-Z**. Its search matches names and language
 IDs across every group. Select **Plain text** in the chooser to disable
 highlighting for that tab.
+
+## Spelling
+
+The **Spelling** menu is independent of syntax highlighting. Press **F10** to
+enable or disable spelling for all open tabs. Spelling is off by default; the
+master switch preserves each tab's live-checking preference and dictionary
+selection and is remembered between sessions. **F1** always selects UK English.
+**F2**, **F3** and **F4** default to US, Canadian and Australian English respectively;
+reassign or unassign them under **Dictionary Manager → Keyboard Shortcuts**.
+Assignments are remembered between sessions. Installed non-English dictionaries
+appear under **Spelling → Other Languages**, which also provides access to the
+Dictionary Manager when no additional dictionaries are installed. A short
+fading notification confirms dictionary selection. These keys do not enable
+spelling automatically. If a dictionary is missing, the
+notification reads "Dictionary not installed". Enable **Check Spelling As You Type**,
+or check the document or selected text on demand. Right-click an underlined word for suggestions,
+temporary ignores, or to add it to your personal dictionary. Spelling preferences
+control the underline colour and style and whether source comments and strings
+are checked.
+
+<a href="TarboEdit02.png"><img src="TarboEdit02.png" alt="TarboEdit editor spelling dropdown menu" width="460"></a>
+
+### Dictionary Manager
+
+UK and US English dictionaries are included with TarboEdit. On first launch,
+missing bundled packs are installed into your personal dictionary folder;
+existing packs and personal changes are preserved. You can delete either pack
+without it being reinstalled on the next launch. Spelling remains off by
+default. For additional languages, open **Spelling → Find Dictionaries…**
+for guidance on choosing compatible UTF-8 Hunspell dictionaries and links to
+the [English Speller Database](https://wordlist.aspell.net/dicts/),
+[LibreOffice dictionaries](https://github.com/LibreOffice/dictionaries) and
+[Grammalecte](https://grammalecte.net/) (French). Links open in your default browser.
+Open **Spelling → Dictionary Manager** (Ctrl+F10) and import a ZIP containing
+one dictionary language. The manager detects the language from its matching
+dictionary and affix files and validates the pack before asking whether to
+replace existing files. Empty locale folders do not trigger a replacement
+warning. Select an installed language to export or delete its pack.
+ZIP handling uses libarchive on both Linux and Windows, without external ZIP
+commands. Keep the original copyright and licence notices with any pack you share.
+
+A matching pair uses a locale such as `en_GB`, `fr`, `fr_FR`, `de_DE`,
+`es_ES`, `pt_BR` or `sr_Latn_RS` as its basename, with `.aff` and `.dic`
+extensions (the `en_GB-ise` pair is also accepted). The files must be UTF-8,
+with `SET UTF-8` in the affix file. Spell checking works with alphabetic
+word boundaries; languages requiring specialised segmentation may need
+additional support. Packs can also be installed manually using **Open Folder**,
+creating the appropriate locale subfolder if needed, then **Rescan** and close
+the manager. ZIPs may contain a nested folder. TarboEdit exports include
+`pack.ini`, the dictionary pair, supported vocabulary overlays and recognised
+licence/readme/notice files, but never personal changes.
+
+Pack creators can supply optional UTF-8 overlays:
+- `accepted.txt`: one extra accepted word per line.
+- `rejected.txt`: one explicitly disallowed word per line.
+- `replacements.txt`: one preferred replacement per line, e.g. `color=colour`.
+
+### User dictionary changes
+
+Personal rules are stored separately under `dictionary-changes/<locale>/changes.ini`
+in TarboEdit's configuration directory. Existing personal vocabulary is migrated
+on first use. Updating or deleting a base pack does not remove personal rules.
+Use **Manage Changes** to edit accepted words, rejected words and replacements
+in the manager. User rules take precedence over pack rules; replacements are
+suggested, never applied automatically.
+
+**Export Changes** produces a separate ZIP with language and format metadata
+(`changes.ini`) and three text rule lists. **Import Changes** can merge while
+keeping existing rules, merge using imported rules when conflicts occur, or
+replace all changes. Conflicts are shown before merging. **Reset Changes**
+clears only the selected language's personal rules. Rules match individual words
+exactly, including case; blank lines and lines starting with `#` are ignored.
+
+The Hunspell engine is optional at build time; use
+`-DTARBOEDIT_ENABLE_SPELL_CHECK=OFF` to build without it.
 
 ## Language Profile Editor
 
@@ -439,3 +518,8 @@ License, version 3 or later**, with additional attribution and origin terms.
 See [License.txt](License.txt) for the full notice and license and
 [Mode7.txt](assets/Mode7.txt) for the bundled font’s source and attribution.
 The license is also available in the application under **Help → License**.
+**Help → Additional Licensing…** provides separate tabs for GTK, GtkSourceView,
+the Mode 7 font, Hunspell, libarchive and the UK and US English dictionary
+licences. The English dictionary tabs reproduce the original notices from
+the ESDB dictionary release of 25 February 2026. The exact release notices
+supplied with each component or dictionary pack remain authoritative.
