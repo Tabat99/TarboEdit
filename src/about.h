@@ -12,4 +12,7 @@ void show_about_dialog(GtkWindow *parent);
 /* Present the embedded licence in its own dialog. */
 void show_license_dialog(GtkWindow *parent);
 
+/* Show notices for third-party libraries, fonts and official dictionary packs. */
+void show_additional_licensing_dialog(GtkWindow *parent);
+
 #endif

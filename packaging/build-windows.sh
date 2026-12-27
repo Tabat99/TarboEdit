@@ -9,7 +9,7 @@ stage="$root/out/windows-stage"
 export PATH="$prefix/bin:/usr/bin:$PATH"
 
 packages=(
-    mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,gtksourceview4,librsvg,adwaita-icon-theme}
+    mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,gtksourceview4,librsvg,adwaita-icon-theme,hunspell,libarchive}
 )
 missing=()
 for package in "${packages[@]}"; do

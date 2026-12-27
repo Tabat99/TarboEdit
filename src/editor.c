@@ -27,6 +27,7 @@
 #include "shell-commands.h"
 #include "command-process.h"
 #include "search-engine.h"
+#include "spell-check.h"
 #include "textfile.h"
 
 /* Show an error and its detail in a modal message dialog. */
@@ -220,6 +221,7 @@ static void window_destroyed(GtkWidget *widget, gpointer data)
     appearance_clear_window(editor, widget);
     g_clear_object(&editor->recent_files);
     session_detach_window(editor);
+    spell_check_clear(editor);
     tabs_clear_window(editor);
     editor->window = NULL;
 }
@@ -386,6 +388,8 @@ static void activate_action(GSimpleAction *action, GVariant *parameter, gpointer
             gtk_window_fullscreen(window(editor));
     } else if (g_str_equal(name, "license")) {
         show_license_dialog(window(editor));
+    } else if (g_str_equal(name, "additional-licensing")) {
+        show_additional_licensing_dialog(window(editor));
     } else if (g_str_equal(name, "about")) {
         show_about_dialog(window(editor));
     } else if (g_str_equal(name, "edit-profiles")) {
@@ -456,7 +460,8 @@ static const struct {
     {"reload", "Reload Language and Colour Profiles", "<Primary><Shift>r"},
     {"fullscreen", "Toggle Full Screen", "F11"},
     {"license", "License", NULL},
-    {"about", "About", "F1"},
+    {"additional-licensing", "Additional Licensing…", NULL},
+    {"about", "About", NULL},
     {"quit", "Exit", "<Primary>q"}
 };
 
@@ -794,7 +799,9 @@ static void build_window(Editor *editor)
             g_menu_append(languages, actions[i].label, detailed_name);
         } else if (g_str_equal(actions[i].name, "fullscreen")) {
             g_menu_prepend(view, actions[i].label, detailed_name);
-        } else if (g_str_equal(actions[i].name, "license") || g_str_equal(actions[i].name, "about")) {
+        } else if (g_str_equal(actions[i].name, "license") ||
+                   g_str_equal(actions[i].name, "additional-licensing") ||
+                   g_str_equal(actions[i].name, "about")) {
             g_menu_append(help, actions[i].label, detailed_name);
         }
         if (actions[i].accelerator)
@@ -817,6 +824,9 @@ static void build_window(Editor *editor)
     gtk_style_context_add_class(gtk_widget_get_style_context(editor->toolbar), "tarbo-toolbar");
     gtk_container_set_border_width(GTK_CONTAINER(editor->toolbar), 3);
     gtk_box_pack_start(GTK_BOX(layout), editor->toolbar, FALSE, FALSE, 0);
+    g_autoptr(GMenu) spelling_menu = spell_check_menu(editor);
+    register_shortcut(editor, "win.spell-enabled", "F10");
+    register_shortcut(editor, "win.spell-manage", "<Primary>F10");
     GtkWidget *menu_buttons[] = {
         build_file_button(editor),
         build_edit_button(editor, G_MENU_MODEL(operations), G_MENU_MODEL(endings),
@@ -824,6 +834,7 @@ static void build_window(Editor *editor)
         toolbar_menu_button("View", G_MENU_MODEL(view)),
         toolbar_menu_button("Languages", G_MENU_MODEL(languages)),
         build_tools_button(editor),
+        toolbar_menu_button("Spelling", G_MENU_MODEL(spelling_menu)),
         toolbar_menu_button("Help", G_MENU_MODEL(help)),
     };
     for (guint i = 0; i < G_N_ELEMENTS(menu_buttons); ++i) {

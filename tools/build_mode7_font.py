@@ -171,7 +171,10 @@ def main() -> None:
         "fullName": "TarboEdit Mode 7 Regular",
         "psName": "TarboEditMode7-Regular",
         "version": "Version 1.2",
-        "licenseDescription": "GNU General Public License, version 3 or later. See Mode7.txt.",
+        "licenseDescription": (
+            "TarboEdit adaptation: GNU GPL version 3 or later. "
+            "Underlying BeebEm bitmap retains its upstream terms. See Mode7.txt."
+        ),
         "licenseInfoURL": "https://www.gnu.org/licenses/gpl-3.0.html",
     })
     builder.setupOS2(

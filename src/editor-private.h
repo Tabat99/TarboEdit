@@ -38,6 +38,7 @@ typedef struct {
     GtkSourceLanguageManager *languages;
     GtkSourceStyleSchemeManager *schemes;
     Preferences *preferences;
+    gpointer spelling; /* Owned by spell-check.c. */
     char *recovery_name;
     char *recovered_name;
     GMenu *recent_files;
@@ -67,6 +68,7 @@ typedef struct {
     GtkSourceView *view;
     GtkCssProvider *scheme_css;
     GtkSourceBuffer *buffer; /* Owned reference; disconnect callbacks at page destruction. */
+    gpointer spelling; /* Owned by spell-check.c. */
     GFile *file;
     GFileMonitor *monitor;
     GCancellable *file_check;

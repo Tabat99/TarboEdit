@@ -71,6 +71,74 @@ void show_license_dialog(GtkWindow *parent)
     gtk_widget_destroy(dialog);
 }
 
+/* Append a trusted, embedded text resource; never load notices from a
+ * document or user-selected path. The font includes its full GPL text. */
+static void append_licence_resource(GString *text, const char *path)
+{
+    g_autoptr(GBytes) bytes = g_resources_lookup_data(path, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+    gsize length = 0;
+    const char *data = bytes ? g_bytes_get_data(bytes, &length) : NULL;
+    if (data && length && g_utf8_validate(data, length, NULL))
+        g_string_append_len(text, data, length);
+    else
+        g_string_append(text, "License text unavailable.");
+}
+
+void show_additional_licensing_dialog(GtkWindow *parent)
+{
+    static const struct { const char *title, *path, *extra, *second_extra; } licences[] = {
+        {"GTK", RESOURCE_ROOT "/licenses/GTK.txt", NULL, NULL},
+        {"GtkSourceView", RESOURCE_ROOT "/licenses/GtkSourceView.txt", NULL, NULL},
+        {"Mode 7 Font", RESOURCE_ROOT "/Mode7.txt", RESOURCE_ROOT "/licenses/GPL-2.txt",
+         RESOURCE_ROOT "/licenses/GPL-3.txt"},
+        {"Hunspell", RESOURCE_ROOT "/licenses/Hunspell.txt", NULL, NULL},
+        {"libarchive", RESOURCE_ROOT "/licenses/libarchive.txt", NULL, NULL},
+        {"English (UK)", RESOURCE_ROOT "/licenses/English-UK.txt", NULL, NULL},
+        {"English (US)", RESOURCE_ROOT "/licenses/English-US.txt", NULL, NULL}
+    };
+
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Additional Licensing", parent,
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_OK", GTK_RESPONSE_OK, NULL);
+    g_object_ref_sink(dialog);
+    style_information_dialog(dialog, "Additional Licensing");
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 850, 580);
+    GtkWidget *tabs = gtk_notebook_new();
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(tabs), TRUE);
+    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), tabs, TRUE, TRUE, 0);
+
+    for (guint i = 0; i < G_N_ELEMENTS(licences); ++i) {
+        GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        GtkWidget *view = gtk_text_view_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(view), "tarbo-license");
+        gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE);
+        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+        gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view), 14);
+        gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view), 14);
+        gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 12);
+        gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(view), 12);
+        g_autoptr(GString) text = g_string_new(NULL);
+        append_licence_resource(text, licences[i].path);
+        if (licences[i].extra) {
+            g_string_append(text, "\n\n");
+            append_licence_resource(text, licences[i].extra);
+        }
+        if (licences[i].second_extra) {
+            g_string_append(text, "\n\n");
+            append_licence_resource(text, licences[i].second_extra);
+        }
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), text->str, -1);
+        gtk_container_add(GTK_CONTAINER(scroll), view);
+        gtk_notebook_append_page(GTK_NOTEBOOK(tabs), scroll, gtk_label_new(licences[i].title));
+    }
+
+    compact_ok_button(GTK_DIALOG(dialog));
+    gtk_widget_show_all(dialog);
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    g_object_unref(dialog);
+}
+
 enum { ABOUT_DESCRIPTION = 3 };
 
 static const char *const about_lines[] = {

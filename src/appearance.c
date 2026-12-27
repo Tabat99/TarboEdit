@@ -582,7 +582,13 @@ char *appearance_build_css(Preferences *preferences, gboolean dark)
         "}";
     const char *command_palette = dark ? "@define-color tarbo_command_bg #191c22;" :
                                         "@define-color tarbo_command_bg #ffffff;";
-    return g_strconcat(css, profile_css, command_palette, command_css, chooser_css, NULL);
+    const char *toast_css =
+        ".tarbo-editor-toast {"
+        "  background-image: none; background-color: @tarbo_control; color: @tarbo_text;"
+        "  border: 1px solid @tarbo_stroke; border-radius: 5px; padding: 7px 14px;"
+        "  text-shadow: none; box-shadow: none;"
+        "}";
+    return g_strconcat(css, profile_css, command_palette, command_css, chooser_css, toast_css, NULL);
 }
 
 /* Install the generated CSS on the existing screen-wide provider. */

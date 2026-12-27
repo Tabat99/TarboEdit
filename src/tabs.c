@@ -7,12 +7,14 @@
 #include "appearance.h"
 #include "dialog-chrome.h"
 #include "easter-egg.h"
+#include "editor-toast.h"
 #include "file-drop.h"
 #include "file-io.h"
 #include "folding.h"
 #include "language-picker.h"
 #include "line-ops.h"
 #include "session.h"
+#include "spell-check.h"
 
 static void schedule_tab_layout(Editor *editor);
 static gboolean tab_context_menu(GtkWidget *tab, GdkEventButton *event, gpointer data);
@@ -34,6 +36,7 @@ void editor_apply_language(Document *doc)
         language = gtk_source_language_manager_guess_language(doc->editor->languages, name, NULL);
     }
     gtk_source_buffer_set_language(doc->buffer, language);
+    spell_check_language_changed(doc);
     const char *width = language ? gtk_source_language_get_metadata(language, "tarbo-tab-width") : NULL;
     guint64 tabs = width ? g_ascii_strtoull(width, NULL, 10) : 0;
     gtk_source_view_set_tab_width(doc->view, tabs >= 1 && tabs <= 32 ? tabs : 4);
@@ -158,6 +161,7 @@ void editor_refresh_document(Document *doc)
     g_autofree char *automatic = !*mode && language_name ?
         g_strdup_printf("Automatic (%s)", language_name) : NULL;
     gtk_label_set_text(editor->language_label, automatic ? automatic : label);
+    spell_check_refresh(editor);
 }
 
 /* Refresh the tab display when the document's modified state changes. */
@@ -358,6 +362,7 @@ static void document_page_destroyed(GtkWidget *page, gpointer data)
 {
     (void)page;
     Document *doc = data;
+    spell_check_detach(doc);
     /* A clipboard or search operation can keep the buffer alive after the page. */
     if (doc->buffer)
         g_signal_handlers_disconnect_by_data(doc->buffer, doc);
@@ -439,6 +444,7 @@ Document *editor_new_document(Editor *editor)
             GTK_STYLE_PROVIDER(doc->scheme_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     gtk_container_add(GTK_CONTAINER(scroll), view);
     gtk_box_pack_start(GTK_BOX(doc->page), scroll, TRUE, TRUE, 0);
+    spell_check_attach(doc, gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)));
 
     GtkWidget *tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     doc->label = gtk_label_new("Untitled");
@@ -653,6 +659,7 @@ static void update_tab_actions(GtkNotebook *notebook, GtkWidget *page, guint ind
         GAction *action = g_action_map_lookup_action(G_ACTION_MAP(editor->window), states[i].name);
         g_simple_action_set_enabled(G_SIMPLE_ACTION(action), states[i].enabled);
     }
+    spell_check_refresh(editor);
 }
 
 /* Refresh document-dependent controls when the active notebook page changes. */
@@ -721,6 +728,7 @@ void tabs_build_area(Editor *editor, GtkWidget *layout)
     GtkWidget *overlay = gtk_overlay_new();
     gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(editor->notebook));
     easter_egg_attach(editor, GTK_OVERLAY(overlay));
+    editor_toast_attach(GTK_OVERLAY(overlay));
     gtk_box_pack_start(GTK_BOX(editor_frame), overlay, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(layout), editor_frame, TRUE, TRUE, 0);
     g_signal_connect_after(editor->notebook, "switch-page", G_CALLBACK(page_switched), editor);
