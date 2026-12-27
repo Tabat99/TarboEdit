@@ -487,7 +487,14 @@ char *appearance_build_css(Preferences *preferences, gboolean dark)
         "  background-image: none; background-color: transparent; color: @tarbo_text;"
         "  border-color: transparent; box-shadow: none; -gtk-icon-shadow: none;"
         "}"
-        "flowbox.tarbo-tab-strip > flowboxchild button:hover { background-color: @tarbo_control; }",
+        "flowbox.tarbo-tab-strip > flowboxchild button:hover { background-color: @tarbo_control; }"
+        "button.tarbo-new-tab {"
+        "  min-height: 18px; min-width: 22px; padding: 0 5px; margin: 0;"
+        "  background-image: none; background-color: @tarbo_panel; color: @tarbo_text;"
+        "  border: 1px solid @tarbo_stroke; border-radius: 3px;"
+        "  box-shadow: none; text-shadow: none;"
+        "}"
+        "button.tarbo-new-tab:hover, button.tarbo-new-tab:active { background-color: @tarbo_hover; }",
         surface, panel, control, hover, stroke, editor_frame, text, header_bg, header_fg, editor_border);
     const char *profile_css =
         "window.tarbo-profile-dialog, window.tarbo-drop-dialog, .tarbo-profile-dialog .dialog-vbox,"

@@ -129,7 +129,10 @@ static GtkWidget *about_line(guint index, AboutAnimation *animation)
         AboutLine *line = &animation->lines[index];
         line->label = label;
         line->length = g_utf8_strlen(about_lines[index], -1);
-        g_signal_connect(label, "draw", G_CALLBACK(draw_about_line), line);
+        if (index == ABOUT_DESCRIPTION)
+            gtk_widget_set_opacity(label, 0.0);
+        else
+            g_signal_connect(label, "draw", G_CALLBACK(draw_about_line), line);
     }
     return label;
 }
@@ -146,8 +149,13 @@ static gboolean animate_about(GtkWidget *widget, GdkFrameClock *clock, gpointer 
 
     for (guint i = 0; i < G_N_ELEMENTS(animation->lines); ++i) {
         AboutLine *line = &animation->lines[i];
-        gint64 duration = line->length * 35000;
-        if (elapsed > 0 && line->shown < line->length) {
+        gint64 duration = i == ABOUT_DESCRIPTION ? 600000 : line->length * 35000;
+        if (i == ABOUT_DESCRIPTION) {
+            if (elapsed > 0 && line->progress < 1.0) {
+                line->progress = MIN((double)elapsed / duration, 1.0);
+                gtk_widget_set_opacity(line->label, line->progress);
+            }
+        } else if (elapsed > 0 && line->shown < line->length) {
             line->shown = MIN(elapsed / 35000, line->length);
             line->progress = MIN((double)elapsed / duration, 1.0);
             gtk_widget_queue_draw(line->label);

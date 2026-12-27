@@ -35,7 +35,7 @@ add_executable(tarboedit
     src/editor.c
     src/tabs.c src/tab-layout.c src/file-drop.c
     src/session.c src/session-storage.c src/file-io.c src/textfile.c src/bounded-file.c
-    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c
+    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c
     src/folding.c src/folding-limits.c src/hover-menu.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c src/search.c src/search-engine.c src/search-worker.c
     src/language-picker.c src/profile.c src/profile-safety.c src/udl-import.c src/shell-commands.c src/command-process.c
     "${resources}")

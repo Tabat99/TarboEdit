@@ -6,6 +6,7 @@
 #include "tab-layout.h"
 #include "appearance.h"
 #include "dialog-chrome.h"
+#include "easter-egg.h"
 #include "file-drop.h"
 #include "file-io.h"
 #include "folding.h"
@@ -699,7 +700,17 @@ void tabs_build_area(Editor *editor, GtkWidget *layout)
     gtk_flow_box_set_selection_mode(editor->tab_strip, GTK_SELECTION_SINGLE);
     gtk_flow_box_set_sort_func(editor->tab_strip, compare_tabs, editor->notebook, NULL);
     gtk_container_add(GTK_CONTAINER(editor->tab_scroll), GTK_WIDGET(editor->tab_strip));
-    gtk_box_pack_start(GTK_BOX(layout), GTK_WIDGET(editor->tab_scroll), FALSE, FALSE, 0);
+    GtkWidget *tab_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_box_pack_start(GTK_BOX(tab_bar), GTK_WIDGET(editor->tab_scroll), TRUE, TRUE, 0);
+    /* Keep New outside the scrolling/wrapping tabs so it is always available. */
+    GtkWidget *new_tab = gtk_button_new_with_label("+");
+    gtk_style_context_add_class(gtk_widget_get_style_context(new_tab), "tarbo-new-tab");
+    gtk_widget_set_valign(new_tab, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(new_tab, "New tab (Ctrl+N)");
+    atk_object_set_name(gtk_widget_get_accessible(new_tab), "New tab");
+    gtk_actionable_set_action_name(GTK_ACTIONABLE(new_tab), "win.new");
+    gtk_box_pack_end(GTK_BOX(tab_bar), new_tab, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(layout), tab_bar, FALSE, FALSE, 0);
     g_signal_connect(editor->tab_strip, "child-activated", G_CALLBACK(tab_activated), editor);
     g_signal_connect(editor->window, "size-allocate", G_CALLBACK(tab_area_resized), editor);
     g_signal_connect(editor->tab_scroll, "size-allocate", G_CALLBACK(tab_area_resized), editor);
@@ -707,7 +718,10 @@ void tabs_build_area(Editor *editor, GtkWidget *layout)
      * frame. The wrapper includes every document's gutter and scrollbars. */
     GtkWidget *editor_frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(editor_frame), "tarbo-editor-frame");
-    gtk_box_pack_start(GTK_BOX(editor_frame), GTK_WIDGET(editor->notebook), TRUE, TRUE, 0);
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(editor->notebook));
+    easter_egg_attach(editor, GTK_OVERLAY(overlay));
+    gtk_box_pack_start(GTK_BOX(editor_frame), overlay, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(layout), editor_frame, TRUE, TRUE, 0);
     g_signal_connect_after(editor->notebook, "switch-page", G_CALLBACK(page_switched), editor);
     g_signal_connect_after(editor->notebook, "page-reordered", G_CALLBACK(page_reordered), editor);
