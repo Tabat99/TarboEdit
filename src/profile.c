@@ -6,6 +6,8 @@
 
 #include "dialog-chrome.h"
 #include "profile.h"
+#include "bounded-file.h"
+#include "profile-safety.h"
 #include "udl-import.h"
 
 #include <errno.h>
@@ -524,26 +526,10 @@ void profile_remove_generated(const char *output_dir)
     }
 }
 
-/* Reject oversized, unsupported, invalid, or empty-matching number patterns. */
 static gboolean valid_number_pattern(GKeyFile *profile, GError **error)
 {
     g_autofree char *pattern = profile_value(profile, "NumberPattern");
-    if (!*pattern)
-        return TRUE;
-    if (strlen(pattern) > 1024 || strstr(pattern, "(*")) {
-        g_set_error_literal(error, G_REGEX_ERROR, G_REGEX_ERROR_COMPILE,
-                            "Number patterns are limited to 1024 bytes and cannot use regex control verbs.");
-        return FALSE;
-    }
-    g_autoptr(GRegex) regex = g_regex_new(pattern, 0, 0, error);
-    if (!regex)
-        return FALSE;
-    if (g_regex_match(regex, "", 0, NULL)) {
-        g_set_error_literal(error, G_REGEX_ERROR, G_REGEX_ERROR_COMPILE,
-                            "The number pattern must not match an empty string.");
-        return FALSE;
-    }
-    return TRUE;
+    return profile_number_pattern_valid(pattern, error);
 }
 
 static gboolean load_profile(GKeyFile *profile, const char *filename, GError **error);
@@ -555,23 +541,41 @@ void profile_generate_all(const char *config_dir, const char *output_dir)
     g_autofree char *directory = profile_directory(config_dir);
     g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
     const char *name;
+    guint generated = 0, examined = 0;
+    gsize remaining = PROFILE_TOTAL_XML_LIMIT;
     while (dir && (name = g_dir_read_name(dir))) {
         if (!valid_profile_filename(name))
             continue;
         g_autofree char *path = g_build_filename(directory, name, NULL);
         g_autoptr(GKeyFile) profile = g_key_file_new();
         g_autoptr(GError) error = NULL;
-        if (!load_profile(profile, path, &error) || !valid_number_pattern(profile, &error)) {
+        if (generated >= PROFILE_INSTALLED_LIMIT || remaining == 0 || examined >= PROFILE_SCAN_LIMIT) {
+            g_warning("Skipping additional language profiles: generation limit reached.");
+            break;
+        }
+        ++examined;
+        if (!load_profile(profile, path, &error) || !profile_limits_valid(profile, &error)) {
             g_warning("Skipping profile %s: %s", name, error->message);
             continue;
         }
         g_autofree char *uuid = g_strndup(name, strlen(name) - 4);
         g_autofree char *id = g_strconcat(PROFILE_PREFIX, uuid, NULL);
         g_autoptr(GString) language = language_xml(profile, id);
-        write_generated(output_dir, id, ".lang", language);
+        g_autoptr(GString) dark = NULL;
+        g_autoptr(GString) light = NULL;
         if (g_key_file_get_boolean(profile, group, "CustomColours", NULL)) {
-            g_autoptr(GString) dark = scheme_xml(profile, id, TRUE);
-            g_autoptr(GString) light = scheme_xml(profile, id, FALSE);
+            dark = scheme_xml(profile, id, TRUE);
+            light = scheme_xml(profile, id, FALSE);
+        }
+        gsize total = language->len + (dark ? dark->len : 0) + (light ? light->len : 0);
+        if (total > PROFILE_XML_LIMIT || total > remaining) {
+            g_warning("Skipping profile %s: generated XML exceeds its size limit.", name);
+            continue;
+        }
+        remaining -= total;
+        ++generated;
+        write_generated(output_dir, id, ".lang", language);
+        if (dark) {
             write_generated(output_dir, id, "-dark.xml", dark);
             write_generated(output_dir, id, "-light.xml", light);
         }
@@ -682,14 +686,24 @@ static char *choose_profile(GtkWindow *parent, const char *directory, gboolean *
     gtk_widget_set_hexpand(GTK_WIDGET(picker), TRUE);
     g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
     const char *name;
+    guint examined = 0;
     while (dir && (name = g_dir_read_name(dir))) {
         if (!valid_profile_filename(name))
             continue;
+        if (examined++ >= PROFILE_SCAN_LIMIT) {
+            g_warning("Skipping additional entries in the language profile picker.");
+            break;
+        }
         g_autofree char *path = g_build_filename(directory, name, NULL);
         g_autoptr(GKeyFile) profile = g_key_file_new();
         if (!load_profile(profile, path, NULL))
             continue;
         g_autofree char *label = profile_value(profile, "Name");
+        if (g_utf8_strlen(label, -1) > 128) {
+            g_autofree char *short_label = g_utf8_substring(label, 0, 128);
+            g_free(label);
+            label = g_strconcat(short_label, "…", NULL);
+        }
         gtk_combo_box_text_append(picker, name, *label ? label : name);
     }
 
@@ -720,28 +734,12 @@ static char *choose_profile(GtkWindow *parent, const char *directory, gboolean *
 static gboolean load_profile(GKeyFile *profile, const char *filename, GError **error)
 {
     g_autoptr(GFile) file = g_file_new_for_path(filename);
-    g_autoptr(GFileInfo) info = g_file_query_info(file,
-        G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
-        G_FILE_QUERY_INFO_NONE, NULL, error);
-    if (!info)
-        return FALSE;
-    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR ||
-        g_file_info_get_size(info) > NATIVE_PROFILE_LIMIT) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                            "Choose a regular native profile no larger than 1 MiB.");
-        return FALSE;
-    }
-    g_autoptr(GFileInputStream) stream = g_file_read(file, NULL, error);
-    if (!stream)
-        return FALSE;
-    g_autofree char *contents = g_malloc(NATIVE_PROFILE_LIMIT + 1);
     gsize length;
-    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), contents, NATIVE_PROFILE_LIMIT + 1,
-                                 &length, NULL, error))
+    g_autofree char *contents = bounded_file_read(file, NATIVE_PROFILE_LIMIT, &length, NULL, NULL, error);
+    if (!contents)
         return FALSE;
-    if (length > NATIVE_PROFILE_LIMIT || !g_utf8_validate(contents, length, NULL)) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                            "Native profiles must be UTF-8 and no larger than 1 MiB.");
+    if (!g_utf8_validate(contents, length, NULL)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Native profiles must be UTF-8.");
         return FALSE;
     }
     if (!g_key_file_load_from_data(profile, contents, length, G_KEY_FILE_KEEP_COMMENTS, error))
@@ -1057,6 +1055,11 @@ gboolean profile_edit(GtkWindow *parent, const char *config_dir)
         return FALSE;
     }
 
+    if (!profile_structure_valid(profile, &error)) {
+        profile_error(parent, "Profile exceeds safety limits", error->message);
+        return FALSE;
+    }
+
     GtkWidget *dialog = gtk_dialog_new_with_buttons(is_new ? "Create Language Profile" : "Edit Language Profile",
         parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL,
         loaded ? "_Save Copy" : "_Save", GTK_RESPONSE_ACCEPT, NULL);
@@ -1154,11 +1157,32 @@ gboolean profile_edit(GtkWindow *parent, const char *config_dir)
         g_key_file_set_integer(profile, group, "FormatVersion", profile_format_version);
         gsize length;
         g_autofree char *serialized = g_key_file_to_data(profile, &length, NULL);
+        if (!profile_limits_valid(profile, &error)) {
+            profile_error(GTK_WINDOW(dialog), "Profile exceeds safety limits", error->message);
+            g_clear_error(&error);
+            continue;
+        }
         if (length > NATIVE_PROFILE_LIMIT)
             g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
                                 "The native profile exceeds 1 MiB.");
-        else
-            saved = g_file_set_contents(path, serialized, length, &error);
+        else {
+            g_autofree char *basename = g_path_get_basename(path);
+            g_autofree char *profile_id = valid_profile_filename(basename) ?
+                g_strndup(basename, strlen(basename) - 4) : g_strdup("00000000-0000-0000-0000-000000000000");
+            g_autofree char *validation_id = g_strconcat(PROFILE_PREFIX, profile_id, NULL);
+            g_autoptr(GString) lang = language_xml(profile, validation_id);
+            gsize total = lang->len;
+            if (g_key_file_get_boolean(profile, group, "CustomColours", NULL)) {
+                g_autoptr(GString) dark = scheme_xml(profile, validation_id, TRUE);
+                g_autoptr(GString) light = scheme_xml(profile, validation_id, FALSE);
+                total += dark->len + light->len;
+            }
+            if (total > PROFILE_XML_LIMIT)
+                g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                    "The generated language and styles exceed 4 MiB.");
+            else
+                saved = g_file_set_contents(path, serialized, length, &error);
+        }
         if (saved)
             break;
         profile_error(GTK_WINDOW(dialog), "Could not save profile", error->message);

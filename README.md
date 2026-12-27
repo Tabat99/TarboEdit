@@ -5,7 +5,7 @@ and **64-bit Windows 10 and 11**. It is written in C and built with CMake,
 GTK 3, and GtkSourceView 4. On Linux it uses GTK's X11 or Wayland backend
 for the current desktop session. Dark mode is enabled by default.
 
-<a href="TarboEdit01.png"><img src="TarboEdit01.png" alt="Main TarboEdit window" width="760"></a>
+<a href="TarboEdit01.png"><img src="TarboEdit01.png" alt="Main TarboEdit window (version 0.1.3 screenshot)" width="760"></a>
 
 [Build and run](#build-and-run) · [Build installers](#build-installers) ·
 [Language profiles](#language-profile-editor) · [Shell commands](#shell-commands) ·
@@ -53,6 +53,56 @@ run `sudo cmake --install build` to install the executable and launcher
 system-wide. To test a specific backend, quit any running TarboEdit instance
 and launch with `GDK_BACKEND=x11` or `GDK_BACKEND=wayland` in a matching
 desktop session. For Windows, follow [Build installers](#build-installers).
+
+## Regression tests
+
+The headless regression tests cover encoding round trips, bounded reads,
+protected file saves, scoped searches, Unicode match offsets, shared preferences,
+appearance CSS, session storage and tab-strip layout. With the build dependencies installed, run:
+
+```sh
+cmake -S . -B build-tests -DTARBOEDIT_BUILD_TESTS=ON
+cmake --build build-tests
+ctest --test-dir build-tests --output-on-failure
+```
+
+GUI behaviour and installer execution still require platform testing.
+After a change to the editor modules, use disposable test files to check:
+
+- Create, select, reorder, close and reopen tabs; cancel a close with unsaved
+  edits and verify the tab stays open.
+- Open and save UTF-8 and BOM-marked files, cancel a read or Save As, and check
+  that an externally modified file is not overwritten.
+- Drag files into empty and populated tabs; test undo after inserting text.
+- Toggle the editor outline, colours, zoom, wrapping and whitespace, then
+  reopen the application to verify saved preferences.
+- Restore a previously closed session and check the cursor and active tab.
+  In a separate disposable session, wait for a recovery checkpoint before
+  testing abnormal termination and restoring unsaved text.
+- Close the window after editing and test opening the editor again, including
+  multiple-instance mode. Check for warnings from callbacks during teardown.
+
+## Source organisation
+
+The application is coordinated by `src/editor.c`. The private `Editor` state
+belongs to the application, and each notebook page owns its `Document`. The
+shared state is defined in `src/editor-private.h`; module-specific operations
+are declared in the corresponding module headers.
+
+| Module | Responsibility |
+| --- | --- |
+| `editor.c` | Window construction, menus, action dispatch and application lifetime |
+| `tabs.c`, `tab-layout.c` | Document and tab lifecycle, status, tab wrapping and notebook callbacks |
+| `file-drop.c` | URI drag-and-drop and text insertion |
+| `file-io.c`, `textfile.c` | Open/save/reload, encoding, bounded reads, safe writes and file monitoring |
+| `session.c`, `session-storage.c` | Session restore, closed-tab history, checkpoint lifecycle and storage |
+| `appearance.c`, `preferences.c` | Appearance, fonts, zoom, colour schemes and settings persistence |
+| `search.c`, `search-engine.c`, `search-worker.c`, `line-ops.c`, `bulk-edit.c`, `bulk-edit-buffer.c`, `folding.c` | Search, editing operations and folding |
+| `profile.c`, `profile-safety.c`, `language-picker.c`, `udl-import.c` | Language profiles, selection and import |
+
+GTK widget and buffer mutations run on the GTK main thread. File reads and
+recovery checkpoint writing use workers; closing a page or window cancels
+the relevant outstanding work and disconnects document callbacks.
 
 ## Release version
 
@@ -112,7 +162,7 @@ does not offer this option because it can be moved or deleted directly.
 
 ## Multiple instances
 
-**Tools → Allow multiple instances of TurboEdit** is off by default. Enable it to make
+**Tools → Allow multiple instances of TarboEdit** is off by default. Enable it to make
 future launches start a separate TarboEdit process. Changing the setting
 leaves currently open windows running. Each process writes its own crash
 checkpoint. **Restore Previous Session** opens the tabs from the most
@@ -165,7 +215,10 @@ file from disk and asks before discarding changes. **File → Convert Encoding**
 keeps the current text and changes how the next save writes it. Converting
 to a legacy encoding reports characters that cannot be represented.
 Files containing NUL characters are rejected. File opens
-and combined drops have a 32 MiB input and decoded-text limit. Use **Cancel**
+and combined drops have a 32 MiB input and decoded-text limit. Saves are also
+checked against both limits so a saved document remains reopenable. If this
+limit is exceeded, the unsaved document remains in the editor; split it, or
+choose a more compact output encoding when appropriate. Use **Cancel**
 in the read dialog to stop waiting for a file.
 
 | Shortcut | Action |
@@ -191,13 +244,20 @@ in the read dialog to stop waiting for a file.
 
 Use normal, extended (escaped characters), or regular-expression search.
 Options include case matching, whole words, backward direction, wraparound,
-selection scope, and whether a regex dot matches newlines. Count matches,
+selection scope, and whether a regex dot matches newlines. **In selection**
+restricts all current-tab actions to the original selection; the explicitly
+labelled open-tabs actions always search entire open documents. Count matches,
 jump to a result in the current tab or any open tab, or replace matches in
 one or all open tabs. Bulk changes can be undone in each edited tab.
 Regular expressions use GLib's PCRE-style syntax. Common replacement
 references such as `$1`, `${name}`, and `\1` are supported. **Find All**
 displays the first 1,000 results and reports the full count. Replacements
-are checked against a 32 MiB operation budget before edits begin.
+are checked against a 32 MiB operation budget (including match storage) before edits begin.
+Search runs in a separate, cancellable process with a ten-second scan limit,
+regex backtracking limits, a 32 MiB per-document snapshot limit and a 32 KiB
+limit on each search or replacement expression. Failed scans do not apply
+partial bulk replacements. Bulk replacement is limited to 25,000 edits per
+operation across the selected tabs; use a smaller selection for more matches.
 
 **Help → License** opens the full license. **Help → About** shows the
 program information and build version.
@@ -211,11 +271,18 @@ only text from the clipboard. Menus show keyboard shortcuts beside the commands.
 **Edit → Line Operations** removes empty lines, whitespace-only lines or exact
 duplicates, trims trailing spaces and tabs, and sorts lines in either
 direction. It works on the selected lines or, with no selection, the current
-tab. The first copy of each duplicate is retained.
+tab. The first copy of each duplicate is retained. Cleanup and sorting are
+limited to 200,000 lines and 32 MiB of selected text. Menu indentation and
+line commenting are limited to 25,000 lines and 32 MiB of selected text.
+Use smaller selections if a command exceeds these limits.
 
 **Go to Line…** takes a one-based line number. The status bar shows the
 document's line endings. Use its menu or **Edit → Line Operations** to convert the
-whole tab to LF or CRLF. Text changes from either menu group are undoable.
+whole tab to LF or CRLF. Conversion and comment insertion check the resulting
+UTF-8 byte size before editing; menu indentation checks a conservative growth
+estimate. Inserting dropped files also checks the combined decoded size. A
+command that exceeds the 32 MiB decoded-document limit is refused without
+changing the text. Text changes from either menu group are undoable.
 
 Click **[−]** beside an expanded block to fold it, or **[+]** to unfold it.
 C, C++, Objective-C, C#, Java, Rust, Go, CSS, and JSON support built-in brace
@@ -232,12 +299,20 @@ code from triggering a rule. Use **Edit → Fold All** or **Unfold All** for
 the current tab. The updated Turbo Pascal and ca65 examples include foldable
 rules. For existing copies of these profiles, either enable **Foldable** on
 the corresponding rules or load the updated example.
+For responsiveness, folding is disabled when a document exceeds two million
+characters, 100,000 lines, 32,768 characters per line (including its line
+ending), 512 nested openings, 20,000 fold ranges, or 100,000
+custom marker events. Existing collapsed regions expand without editing the
+text, and folding becomes available again after the document falls below the
+limits. These limits do not prevent opening, editing or saving the file.
 
 ## Appearance
 
 Open **View** on the toolbar to change light or dark mode, show or hide
 window buttons, move them to either side, set header background and text
-colours, or toggle the toolbar, status bar, and line numbers. Changes apply
+colours, or toggle the toolbar, status bar, and line numbers. **Show Editor
+Outline**, directly below **Window Buttons**, controls the subtle border around
+the editing area. This setting is remembered between launches. Changes apply
 immediately. **F11** toggles full screen. **Ctrl+Shift+F11** shows or hides the
 toolbar, and the title bar displays the restore shortcut while the toolbar is
 hidden. The rightmost toolbar selector changes the editor's syntax
@@ -275,7 +350,9 @@ checked-in font directly.
 ## File changes, reopening, and recovery
 
 When an open file changes on disk, its tab shows **Reload**, **Save a Copy…**,
-and **Keep Editing**. Reloading a tab with unsaved edits asks before
+and **Keep Editing**. Revision checks stream the file through a SHA-256
+checksum and coalesce repeated filesystem events rather than retaining
+additional whole-file snapshots. Reloading a tab with unsaved edits asks before
 discarding them. Right-click a saved tab and choose **Open Containing Folder**
 to open its parent directory.
 
@@ -286,7 +363,16 @@ run, TarboEdit offers to restore its latest checkpoint, including unsaved edits.
 Checkpoints are written in the private TarboEdit configuration directory after
 editing or switching tabs. Recovery can miss the last few seconds of edits.
 Unsaved text is limited to 32 MiB per tab and 64 MiB per checkpoint, and
-sessions record up to 256 tabs.
+sessions record up to 256 tabs. The same decoded limits are enforced when
+reading checkpoints; malformed or oversized checkpoints are left on disk
+and skipped rather than restored. A recovery or previous-session restore
+warns when the checkpoint omitted tabs, and a recovered checkpoint from
+another instance is kept until a complete replacement checkpoint is saved
+or the session closes normally. If a file revision cannot be verified,
+TarboEdit allows reading and editing but requires Save As to another path rather
+than overwriting the original. New files are staged in the destination folder
+and published only when the write completes; filesystems that cannot publish
+exclusively report a save error and retain the unsaved document.
 
 ## Indentation and comments
 
@@ -377,13 +463,23 @@ $00FF = 255
 TarboEdit saves its own versioned INI profiles in the configuration
 directory's `profiles/` subfolder. Named rules have stable IDs. GtkSourceView
 language and scheme XML are generated at runtime. Existing TarboEdit profiles
-and hand-written GtkSourceView files continue to load.
+and hand-written GtkSourceView files continue to load, although unsafe or
+oversized native profiles are skipped without modifying their source files.
+Automatic generation and the profile picker examine at most 256 native
+profile candidates per scan; generation activates at most 128 profiles.
+Additional source files are preserved, and individual files can still be
+selected through **Load Profile…**. Native profiles are limited to 128 custom
+rules, 8192 total tokens, 2048
+tokens per list, 256 bytes per token and 4096 bytes per other field.
+Custom number patterns are limited to 1024 bytes and simple consuming
+expressions; repeated groups, adjacent variable-length repetitions, complex
+lookarounds, backreferences and regex control verbs are not supported.
 
-The editor covers core syntax highlighting rules. Notepad++ UDL conversion,
-UDL-specific folding rules, multi-part keywords, its exact comment placement
-and continuation rules, its number-field matching semantics, and per-group
-nesting controls are still pending. A future converter can target the native
-format and report rules that require manual translation.
+The editor covers core syntax highlighting rules and imports a subset of
+Notepad++ UDL 2.x XML exports. Advanced UDL-specific folding, multi-part
+keywords, exact comment placement and continuation rules, number-field
+matching semantics, and per-group nesting controls may require manual
+adjustment after import.
 
 ## Custom language profiles in XML
 
@@ -404,9 +500,10 @@ colours and font emphasis.
 Use unique IDs for new profiles and schemes. The language ID must match its root
 context ID, and styles in the scheme use the form `language-id:style-id`.
 TarboEdit uses GtkSourceView 4 version 2 language files and version 1 style
-schemes. To migrate a Notepad++ User Defined Language, recreate its extensions,
-keyword groups, delimiters, and styles in these formats. Direct UDL XML import
-is unavailable.
+schemes. To migrate a Notepad++ User Defined Language, use **Load Profile…** in the
+Language Profile Editor to import a UDL 2.x XML export into the native format,
+then review and adjust any rules the importer could not translate. You can
+also write GtkSourceView XML directly.
 
 ## Shell commands
 
@@ -438,8 +535,13 @@ and `TARBOEDIT_FILE`. Save any changes first if the commands need the latest
 file contents. The command window streams the first 256 KiB of combined output and shows
 the exit status. Type a line and press Enter or **Send** to pass it to the
 command. **Send EOF** closes the input stream. Commands that require a
-terminal, such as full-screen interactive programs, need a terminal window. **Stop** terminates the shell. Programs it started separately may
-continue running.
+terminal, such as full-screen interactive programs, need a terminal window.
+**Stop** terminates the running shell and its managed child processes.
+On Linux this covers the shell's process group; programs that explicitly
+leave that group may not be stopped. On Windows the command runs inside a
+Job Object, so its child processes are contained from startup.
+After normal completion, deliberately backgrounded programs with redirected
+streams can continue running.
 
 ## License
 

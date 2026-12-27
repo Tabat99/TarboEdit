@@ -3,6 +3,7 @@
  * format. Unsupported settings are reported before the converted copy is saved.
  */
 #include "udl-import.h"
+#include "bounded-file.h"
 
 #include <string.h>
 
@@ -307,25 +308,10 @@ gboolean udl_import(GKeyFile *profile, const char *path, char **warnings, GError
 {
     const GMarkupParser parser = {start_element, end_element, characters, NULL, NULL};
     g_autoptr(GFile) file = g_file_new_for_path(path);
-    g_autoptr(GFileInfo) info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_TYPE,
-                                              G_FILE_QUERY_INFO_NONE, NULL, error);
-    if (!info)
-        return FALSE;
-    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Select a regular XML file.");
-        return FALSE;
-    }
-    g_autoptr(GFileInputStream) stream = g_file_read(file, NULL, error);
-    if (!stream)
-        return FALSE;
-    g_autofree char *xml = g_malloc(UDL_LIMIT + 1);
     gsize length;
-    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), xml, UDL_LIMIT + 1, &length, NULL, error))
+    g_autofree char *xml = bounded_file_read(file, UDL_LIMIT, &length, NULL, NULL, error);
+    if (!xml)
         return FALSE;
-    if (length > UDL_LIMIT) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "The UDL export exceeds 1 MiB.");
-        return FALSE;
-    }
 
     g_autoptr(GString) value = g_string_new(NULL);
     g_autoptr(GHashTable) lists = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);

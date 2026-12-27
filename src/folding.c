@@ -5,6 +5,8 @@
  */
 
 #include "folding.h"
+#include "folding-limits.h"
+#include <string.h>
 
 #define FOLD_START "tarbo-fold-start"
 #define FOLD_MIDDLE "tarbo-fold-middle"
@@ -13,7 +15,7 @@
 
 typedef struct {
     int line;
-    const char *rule;
+    char *rule;
 } Opening;
 
 typedef struct {
@@ -29,22 +31,19 @@ typedef struct {
     GtkTextTag *hidden;
     GArray *folds;
     guint idle;
+    gboolean limited;
 } Folding;
 
 /*
  * Find the enclosing fold rule from the syntax context classes at an
  * iterator.
  */
-static const char *fold_rule(GtkSourceBuffer *buffer, const GtkTextIter *iter)
+static char *fold_rule(GtkSourceBuffer *buffer, const GtkTextIter *iter)
 {
     g_auto(GStrv) classes = gtk_source_buffer_get_context_classes_at_iter(buffer, iter);
     for (guint i = 0; classes && classes[i]; ++i) {
-        /*
-         * Interned classes outlive the temporary string list and can be
-         * compared by pointer.
-         */
         if (g_str_has_prefix(classes[i], RULE_PREFIX))
-            return g_intern_string(classes[i]);
+            return g_strdup(classes[i]);
     }
     return NULL;
 }
@@ -52,8 +51,9 @@ static const char *fold_rule(GtkSourceBuffer *buffer, const GtkTextIter *iter)
 /* Advance to the next start or end marker, or set the iterator to buffer end. */
 static void advance_marker(GtkSourceBuffer *buffer, GtkTextIter *iter, const char *marker)
 {
+    GtkTextIter original = *iter;
     if (gtk_source_buffer_iter_has_context_class(buffer, iter, marker)) {
-        const char *rule = fold_rule(buffer, iter);
+        g_autofree char *rule = fold_rule(buffer, iter);
         GtkSourceLanguage *language = gtk_source_buffer_get_language(buffer);
         g_autofree char *key = rule ? g_strconcat(marker, "-", rule + strlen(RULE_PREFIX), NULL) : NULL;
         const char *length = key && language ? gtk_source_language_get_metadata(language, key) : NULL;
@@ -61,15 +61,22 @@ static void advance_marker(GtkSourceBuffer *buffer, GtkTextIter *iter, const cha
          * Marker lengths distinguish adjacent identical markers whose syntax
          * classes may form one continuous range.
          */
-        int count = length ? (int)g_ascii_strtoll(length, NULL, 10) : 0;
-        if (count > 0)
-            gtk_text_iter_forward_chars(iter, count);
+        char *tail = NULL;
+        gint64 count = length ? g_ascii_strtoll(length, &tail, 10) : 0;
+        if (tail && !*tail && count > 0 && count <= FOLD_CHAR_LIMIT)
+            gtk_text_iter_forward_chars(iter, (int)count);
         else
             gtk_source_buffer_iter_forward_to_context_class_toggle(buffer, iter, marker);
     }
     if (!gtk_source_buffer_iter_has_context_class(buffer, iter, marker) &&
         !gtk_source_buffer_iter_forward_to_context_class_toggle(buffer, iter, marker))
         gtk_text_buffer_get_end_iter(GTK_TEXT_BUFFER(buffer), iter);
+    if (gtk_text_iter_equal(&original, iter) && !gtk_text_iter_is_end(iter)) {
+        gtk_text_iter_forward_char(iter);
+        if (!gtk_source_buffer_iter_has_context_class(buffer, iter, marker) &&
+            !gtk_source_buffer_iter_forward_to_context_class_toggle(buffer, iter, marker))
+            gtk_text_buffer_get_end_iter(GTK_TEXT_BUFFER(buffer), iter);
+    }
 }
 
 /*
@@ -229,16 +236,20 @@ static GArray *find_brace_folds(GtkSourceBuffer *source, GtkSourceLanguage *lang
     gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(source), &iter, &end);
     gtk_source_buffer_ensure_highlight(source, &iter, &end);
 
-    GArray *folds = g_array_new(FALSE, FALSE, sizeof(Fold));
+    g_autoptr(GArray) folds = g_array_new(FALSE, FALSE, sizeof(Fold));
     g_autoptr(GArray) stack = g_array_new(FALSE, FALSE, sizeof(Brace));
     gboolean arrays = g_str_equal(gtk_source_language_get_id(language), "json");
     const char *block_start = gtk_source_language_get_metadata(language, "block-comment-start");
     const char *block_end = gtk_source_language_get_metadata(language, "block-comment-end");
     while (!gtk_text_iter_is_end(&iter)) {
+        if (folds->len > FOLD_RANGE_LIMIT)
+            return NULL;
         if (gtk_source_buffer_iter_has_context_class(source, &iter, "comment")) {
             GtkTextIter first = iter;
             if (!gtk_source_buffer_iter_forward_to_context_class_toggle(source, &iter, "comment"))
                 iter = end;
+            else if (gtk_text_iter_equal(&first, &iter))
+                gtk_text_iter_forward_char(&iter);
             if (block_start && *block_start && block_end && *block_end) {
                 GtkTextIter opening, closing, after_close;
                 if (gtk_text_iter_forward_search(&first, block_start, GTK_TEXT_SEARCH_TEXT_ONLY,
@@ -252,13 +263,18 @@ static GArray *find_brace_folds(GtkSourceBuffer *source, GtkSourceLanguage *lang
             continue;
         }
         if (gtk_source_buffer_iter_has_context_class(source, &iter, "string")) {
+            GtkTextIter first = iter;
             if (!gtk_source_buffer_iter_forward_to_context_class_toggle(source, &iter, "string"))
                 iter = end;
+            else if (gtk_text_iter_equal(&first, &iter))
+                gtk_text_iter_forward_char(&iter);
             continue;
         }
 
         gunichar token = gtk_text_iter_get_char(&iter);
         if (token == '{' || (arrays && token == '[')) {
+            if (stack->len >= FOLD_DEPTH_LIMIT)
+                return NULL;
             Brace brace = {iter, token == '{' ? '}' : ']'};
             g_array_append_val(stack, brace);
         } else if (stack->len && (token == '}' || (arrays && token == ']'))) {
@@ -269,13 +285,28 @@ static GArray *find_brace_folds(GtkSourceBuffer *source, GtkSourceLanguage *lang
         }
         gtk_text_iter_forward_char(&iter);
     }
+    if (folds->len > FOLD_RANGE_LIMIT)
+        return NULL;
     g_array_sort(folds, fold_order);
-    return folds;
+    return g_steal_pointer(&folds);
+}
+
+static void opening_clear(gpointer data)
+{
+    Opening *opening = data;
+    g_free(opening->rule);
 }
 
 /* Pair opening and closing markers and split a range at its middle markers. */
 static GArray *find_folds(GtkSourceBuffer *source)
 {
+    /* Avoid forcing highlighting on exceptionally long single lines. */
+    GtkTextIter line;
+    gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(source), &line);
+    do {
+        if (gtk_text_iter_get_chars_in_line(&line) > FOLD_LINE_CHAR_LIMIT)
+            return NULL;
+    } while (gtk_text_iter_forward_line(&line));
     GtkSourceLanguage *language = gtk_source_buffer_get_language(source);
     if (uses_brace_folds(language))
         return find_brace_folds(source, language);
@@ -292,8 +323,10 @@ static GArray *find_folds(GtkSourceBuffer *source)
             advance_marker(source, &cursor[i], markers[i]);
     }
 
-    GArray *folds = g_array_new(FALSE, FALSE, sizeof(Fold));
+    g_autoptr(GArray) folds = g_array_new(FALSE, FALSE, sizeof(Fold));
     g_autoptr(GArray) stack = g_array_new(FALSE, FALSE, sizeof(Opening));
+    g_array_set_clear_func(stack, opening_clear);
+    guint marker_count = 0;
     for (;;) {
         guint next = END;
         for (guint i = 0; i < END; ++i) {
@@ -303,21 +336,25 @@ static GArray *find_folds(GtkSourceBuffer *source)
         GtkTextIter *iter = &cursor[next];
         if (gtk_text_iter_is_end(iter))
             break;
+        if (++marker_count > FOLD_MARKER_LIMIT || folds->len > FOLD_RANGE_LIMIT)
+            return NULL;
         int line = gtk_text_iter_get_line(iter);
-        const char *rule = fold_rule(source, iter);
+        g_autofree char *rule = fold_rule(source, iter);
         if (next == START) {
-            Opening opening = {line, rule};
+            if (stack->len >= FOLD_DEPTH_LIMIT)
+                return NULL;
+            Opening opening = {line, g_steal_pointer(&rule)};
             g_array_append_val(stack, opening);
         } else if (next == MIDDLE && stack->len) {
             Opening *opening = &g_array_index(stack, Opening, stack->len - 1);
-            if (opening->rule == rule) {
+            if (g_strcmp0(opening->rule, rule) == 0) {
                 append_fold(folds, opening->line, line);
                 opening->line = line;
             }
         } else if (next == END) {
             for (guint i = stack->len; i > 0; --i) {
                 Opening opening = g_array_index(stack, Opening, i - 1);
-                if (opening.rule != rule)
+                if (g_strcmp0(opening.rule, rule) != 0)
                     continue;
                 append_fold(folds, opening.line, line);
                 g_array_set_size(stack, i - 1);
@@ -326,8 +363,10 @@ static GArray *find_folds(GtkSourceBuffer *source)
         }
         advance_marker(source, iter, markers[next]);
     }
+    if (folds->len > FOLD_RANGE_LIMIT)
+        return NULL;
     g_array_sort(folds, fold_order);
-    return folds;
+    return g_steal_pointer(&folds);
 }
 
 /* Track or clear a collapsed region with a text mark that follows edits. */
@@ -377,6 +416,7 @@ static void apply_folds(Folding *state)
     gtk_text_buffer_get_bounds(buffer, &first, &end);
     gtk_text_buffer_remove_tag(buffer, state->hidden, &first, &end);
     gtk_text_buffer_get_iter_at_mark(buffer, &cursor, gtk_text_buffer_get_insert(buffer));
+    g_autoptr(GArray) spans = g_array_new(FALSE, FALSE, sizeof(FoldSpan));
     for (guint i = 0; i < state->folds->len; ++i) {
         Fold fold = g_array_index(state->folds, Fold, i);
         if (!fold.collapsed)
@@ -386,12 +426,19 @@ static void apply_folds(Folding *state)
             gtk_text_buffer_get_iter_at_line(buffer, &cursor, fold.first);
             gtk_text_buffer_place_cursor(buffer, &cursor);
         }
-        gtk_text_buffer_apply_tag(buffer, state->hidden, &first, &end);
+        FoldSpan span = {gtk_text_iter_get_offset(&first), gtk_text_iter_get_offset(&end)};
+        g_array_append_val(spans, span);
         if (fold.brace_end > fold.brace_start) {
-            gtk_text_buffer_get_iter_at_offset(buffer, &first, fold.brace_start);
-            gtk_text_buffer_get_iter_at_offset(buffer, &end, fold.brace_end);
-            gtk_text_buffer_apply_tag(buffer, state->hidden, &first, &end);
+            FoldSpan brace = {fold.brace_start, fold.brace_end};
+            g_array_append_val(spans, brace);
         }
+    }
+    size_t count = fold_merge_spans((FoldSpan *)spans->data, spans->len);
+    for (size_t i = 0; i < count; ++i) {
+        FoldSpan span = g_array_index(spans, FoldSpan, i);
+        gtk_text_buffer_get_iter_at_offset(buffer, &first, span.start);
+        gtk_text_buffer_get_iter_at_offset(buffer, &end, span.end);
+        gtk_text_buffer_apply_tag(buffer, state->hidden, &first, &end);
     }
     gtk_source_gutter_renderer_queue_draw(state->renderer);
 }
@@ -428,7 +475,14 @@ static gboolean rebuild_folds(gpointer data)
         }
     }
     g_array_unref(state->folds);
-    state->folds = enabled ? find_folds(state->buffer) : g_array_new(FALSE, FALSE, sizeof(Fold));
+    GtkTextBuffer *buffer = GTK_TEXT_BUFFER(state->buffer);
+    state->limited = enabled && !fold_scan_allowed(gtk_text_buffer_get_char_count(buffer),
+                                                gtk_text_buffer_get_line_count(buffer));
+    state->folds = enabled && !state->limited ? find_folds(state->buffer) : NULL;
+    if (!state->folds) {
+        state->limited = enabled;
+        state->folds = g_array_new(FALSE, FALSE, sizeof(Fold));
+    }
     for (guint i = 0; i < state->folds->len; ++i) {
         Fold *fold = &g_array_index(state->folds, Fold, i);
         if (g_hash_table_remove(collapsed, GINT_TO_POINTER(fold->first)))
@@ -439,18 +493,41 @@ static gboolean rebuild_folds(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-/* Coalesce fold updates into one delayed rebuild. */
+/* Coalesce fold updates; for large buffers wait until typing pauses. */
 static void schedule_rebuild(Folding *state)
 {
+    gboolean large = gtk_text_buffer_get_char_count(GTK_TEXT_BUFFER(state->buffer)) > 250000;
+    if (large && state->idle) {
+        g_source_remove(state->idle);
+        state->idle = 0;
+    }
     if (!state->idle)
-        state->idle = g_timeout_add(120, rebuild_folds, state);
+        state->idle = g_timeout_add(large ? 400 : 120, rebuild_folds, state);
 }
 
 /* Schedule an update after editing a document with a foldable language. */
 static void changed(GtkTextBuffer *buffer, gpointer data)
 {
-    if (supports_folding(GTK_SOURCE_BUFFER(buffer)))
-        schedule_rebuild(data);
+    Folding *state = data;
+    if (!supports_folding(GTK_SOURCE_BUFFER(buffer)))
+        return;
+    if (!fold_scan_allowed(gtk_text_buffer_get_char_count(buffer), gtk_text_buffer_get_line_count(buffer))) {
+        if (state->idle) {
+            g_source_remove(state->idle);
+            state->idle = 0;
+        }
+        if (!state->limited || state->folds->len) {
+            /* Expand immediately instead of waiting for a typing pause. */
+            for (guint i = 0; i < state->folds->len; ++i)
+                set_fold(state, &g_array_index(state->folds, Fold, i), FALSE);
+            g_array_set_size(state->folds, 0);
+            state->limited = TRUE;
+            gtk_source_gutter_renderer_set_visible(state->renderer, FALSE);
+            apply_folds(state);
+        }
+        return;
+    }
+    schedule_rebuild(state);
 }
 
 /* Discard the previous language's collapsed state and schedule a fresh scan. */
@@ -461,6 +538,7 @@ static void language_changed(GObject *buffer, GParamSpec *property, gpointer dat
     Folding *state = data;
     for (guint i = 0; i < state->folds->len; ++i)
         set_fold(state, &g_array_index(state->folds, Fold, i), FALSE);
+    apply_folds(state);
     schedule_rebuild(state);
 }
 
@@ -530,6 +608,7 @@ static void folding_free(gpointer data)
     for (guint i = 0; i < state->folds->len; ++i)
         set_fold(state, &g_array_index(state->folds, Fold, i), FALSE);
     g_array_unref(state->folds);
+    gtk_text_tag_table_remove(gtk_text_buffer_get_tag_table(GTK_TEXT_BUFFER(state->buffer)), state->hidden);
     g_object_unref(state->renderer);
     g_object_unref(state->buffer);
     g_free(state);
@@ -579,20 +658,38 @@ static void rebuild_if_pending(Folding *state)
 }
 
 /* Collapse or expand all folds in the view, then refresh the hidden ranges. */
-void folding_set_all(GtkSourceView *view, gboolean collapsed)
+gboolean folding_set_all(GtkSourceView *view, gboolean collapsed)
 {
     Folding *state = g_object_get_data(G_OBJECT(view), "tarboedit-folding");
-    rebuild_if_pending(state);
+    if (!state)
+        return TRUE;
+    if (collapsed) {
+        rebuild_if_pending(state);
+        if (state->limited)
+            return FALSE;
+    }
     for (guint i = 0; i < state->folds->len; ++i)
         set_fold(state, &g_array_index(state->folds, Fold, i), collapsed);
     apply_folds(state);
+    return TRUE;
 }
 
 /* Expand folds that would hide a requested search or navigation position. */
 void folding_reveal(GtkSourceView *view, const GtkTextIter *position)
 {
     Folding *state = g_object_get_data(G_OBJECT(view), "tarboedit-folding");
+    if (!state)
+        return;
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(state->buffer);
+    gboolean has_collapsed = FALSE;
+    for (guint i = 0; i < state->folds->len; ++i) {
+        if (g_array_index(state->folds, Fold, i).collapsed) {
+            has_collapsed = TRUE;
+            break;
+        }
+    }
+    if (!has_collapsed)
+        return;
     rebuild_if_pending(state);
     gboolean changed_visibility = FALSE;
     for (guint i = 0; i < state->folds->len; ++i) {

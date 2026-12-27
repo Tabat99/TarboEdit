@@ -4,10 +4,12 @@
  * use those fallbacks without a package script editing the user's files.
  */
 #include "file-defaults.h"
+#include "bounded-file.h"
 
 #include <gio/gdesktopappinfo.h>
 #include <string.h>
 
+#define MIME_SETTINGS_LIMIT (4u * 1024 * 1024)
 #define DESKTOP_ID "org.tarboedit.TarboEdit.desktop"
 #define DEFAULTS "Default Applications"
 #define ADDED "Added Associations"
@@ -123,11 +125,20 @@ gboolean file_defaults_set(GtkSourceLanguageManager *languages, guint *count, GE
     }
     g_clear_error(&local_error);
     g_autoptr(GFile) file = g_file_get_child(dir, "mimeapps.list");
-    g_autofree char *contents = NULL;
     g_autofree char *etag = NULL;
     gsize size;
+    g_autofree char *contents = bounded_file_read(file, MIME_SETTINGS_LIMIT, &size,
+                                                  &etag, NULL, &local_error);
     g_autoptr(GKeyFile) settings = g_key_file_new();
-    if (g_file_load_contents(file, NULL, &contents, &size, &etag, &local_error)) {
+    if (contents) {
+        if (!etag || !*etag) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG, "Could not verify the existing MIME settings file.");
+            return FALSE;
+        }
+        if (!g_utf8_validate(contents, size, NULL)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "The MIME settings must be valid UTF-8.");
+            return FALSE;
+        }
         if (!g_key_file_load_from_data(settings, contents, size, G_KEY_FILE_KEEP_COMMENTS, error))
             return FALSE;
     } else if (!g_error_matches(local_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
@@ -147,7 +158,13 @@ gboolean file_defaults_set(GtkSourceLanguageManager *languages, guint *count, GE
     }
 
     g_autofree char *updated = g_key_file_to_data(settings, &size, error);
-    if (!updated || !g_file_replace_contents(file, updated, size, etag, FALSE,
+    if (!updated)
+        return FALSE;
+    if (size > MIME_SETTINGS_LIMIT) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "The MIME settings exceed 4 MiB.");
+        return FALSE;
+    }
+    if (!g_file_replace_contents(file, updated, size, etag, FALSE,
                                              G_FILE_CREATE_PRIVATE, NULL, NULL, error))
         return FALSE;
     *count = g_hash_table_size(types);

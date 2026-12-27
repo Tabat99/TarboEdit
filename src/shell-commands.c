@@ -7,6 +7,8 @@
 
 #include "dialog-chrome.h"
 #include "shell-commands.h"
+#include "bounded-file.h"
+#include "command-process.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -60,24 +62,12 @@ static void command_launch_error(GtkWindow *parent, const char *detail)
 /* Read a bounded INI command set and verify that it has a usable platform group. */
 static GKeyFile *read_command_set(GFile *file, GError **error)
 {
-    g_autoptr(GFileInfo) info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
-                                                G_FILE_QUERY_INFO_NONE, NULL, error);
-    if (!info)
-        return NULL;
-    if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR || g_file_info_get_size(info) > CONFIG_LIMIT) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Choose a regular command file under 256 KiB.");
-        return NULL;
-    }
-
-    g_autoptr(GFileInputStream) stream = g_file_read(file, NULL, error);
-    if (!stream)
-        return NULL;
-    g_autofree char *contents = g_malloc(CONFIG_LIMIT + 1);
     gsize length;
-    if (!g_input_stream_read_all(G_INPUT_STREAM(stream), contents, CONFIG_LIMIT + 1, &length, NULL, error))
+    g_autofree char *contents = bounded_file_read(file, CONFIG_LIMIT, &length, NULL, NULL, error);
+    if (!contents)
         return NULL;
-    if (length > CONFIG_LIMIT || !g_utf8_validate(contents, length, NULL)) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Expected a UTF-8 command file under 256 KiB.");
+    if (!g_utf8_validate(contents, length, NULL)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Expected a UTF-8 command file.");
         return NULL;
     }
     g_autoptr(GKeyFile) config = g_key_file_new();
@@ -270,13 +260,18 @@ void shell_commands_configure(GtkWindow *parent, const char *config_dir, const c
 
 typedef struct {
     grefcount refs;
-    GSubprocess *process;
+    CommandProcess *process;
     GCancellable *reader;
     GtkWidget *input_row;
     GtkEntry *input;
     char *pending_input;
     gsize displayed;
     gboolean finished;
+    gboolean output_done;
+    gboolean process_done;
+    gboolean waited;
+    char *read_error;
+    char *wait_error;
     GByteArray *output;
     GWeakRef dialog;
     GtkTextBuffer *buffer;
@@ -296,7 +291,9 @@ static void command_run_free(CommandRun *run)
         return;
     g_free(run->pending_input);
     g_weak_ref_clear(&run->dialog);
-    g_clear_object(&run->process);
+    command_process_free(run->process);
+    g_free(run->read_error);
+    g_free(run->wait_error);
     g_clear_object(&run->reader);
     g_clear_object(&run->buffer);
     g_byte_array_unref(run->output);
@@ -311,17 +308,22 @@ static void command_run_free(CommandRun *run)
     g_free(run);
 }
 
-/* Stop the shell and cancel pipe reads if the running dialog is dismissed. */
+/* Stop the managed process tree and interrupt outstanding I/O. */
+static void request_stop(CommandRun *run)
+{
+    if (!run->stopping && !run->finished) {
+        run->stopping = TRUE;
+        command_process_stop(run->process);
+        g_cancellable_cancel(run->reader);
+    }
+}
+
 static void stop_command(GtkWidget *dialog, gpointer data)
 {
     (void)dialog;
     CommandRun *run = data;
     g_weak_ref_set(&run->dialog, NULL);
-    if (!run->stopping) {
-        run->stopping = TRUE;
-        g_subprocess_force_exit(run->process);
-        g_cancellable_cancel(run->reader);
-    }
+    request_stop(run);
 }
 
 /* Display completed UTF-8 sequences, retaining an incomplete tail until the next read. */
@@ -353,7 +355,7 @@ static void command_input_written(GObject *stream, GAsyncResult *result, gpointe
     gboolean written = g_output_stream_write_all_finish(G_OUTPUT_STREAM(stream), result, NULL, &error);
     g_clear_pointer(&run->pending_input, g_free);
     g_autoptr(GtkWidget) dialog = g_weak_ref_get(&run->dialog);
-    if (dialog && !run->finished) {
+    if (dialog && !run->finished && !run->stopping) {
         gtk_widget_set_sensitive(run->input_row, written);
         if (written)
             gtk_widget_grab_focus(GTK_WIDGET(run->input));
@@ -368,7 +370,7 @@ static void send_command_input(GtkWidget *widget, gpointer data)
 {
     (void)widget;
     CommandRun *run = data;
-    if (run->finished || !gtk_widget_get_sensitive(run->input_row))
+    if (run->finished || run->stopping || !gtk_widget_get_sensitive(run->input_row))
         return;
 #ifdef G_OS_WIN32
     const char *newline = "\r\n";
@@ -379,7 +381,7 @@ static void send_command_input(GtkWidget *widget, gpointer data)
     gtk_entry_set_text(run->input, "");
     gtk_widget_set_sensitive(run->input_row, FALSE);
     g_ref_count_inc(&run->refs);
-    g_output_stream_write_all_async(g_subprocess_get_stdin_pipe(run->process),
+    g_output_stream_write_all_async(g_subprocess_get_stdin_pipe(command_process_subprocess(run->process)),
         run->pending_input, strlen(run->pending_input), G_PRIORITY_DEFAULT, run->reader,
         command_input_written, run);
 }
@@ -389,51 +391,88 @@ static void close_command_input(GtkButton *button, gpointer data)
 {
     (void)button;
     CommandRun *run = data;
+    if (run->finished || run->stopping || !gtk_widget_get_sensitive(run->input_row))
+        return;
     gtk_widget_set_sensitive(run->input_row, FALSE);
-    g_output_stream_close_async(g_subprocess_get_stdin_pipe(run->process), G_PRIORITY_DEFAULT,
+    g_output_stream_close_async(g_subprocess_get_stdin_pipe(command_process_subprocess(run->process)), G_PRIORITY_DEFAULT,
                                 run->reader, NULL, NULL);
 }
 
-/* Report the shell exit status and render the captured portion of its output. */
+/* Wait and output draining run independently. Finalize only after both
+ * complete, keeping the process containment alive while descendants hold
+ * the output pipe. The input callback owns its own separate reference. */
+static void finish_command_if_ready(CommandRun *run)
+{
+    if (run->finished || !run->process_done || !run->output_done)
+        return;
+    run->finished = TRUE;
+    g_autoptr(GError) error = NULL;
+    if (!run->stopping && run->waited)
+        command_process_finish(run->process, &error);
+    else
+        command_process_stop(run->process);
+    g_cancellable_cancel(run->reader);
+
+    GSubprocess *process = command_process_subprocess(run->process);
+    g_autoptr(GtkWidget) dialog = g_weak_ref_get(&run->dialog);
+    if (!dialog)
+        return;
+    g_signal_handlers_disconnect_by_data(dialog, run);
+    g_autofree char *status = error ? g_strdup(error->message) :
+        run->read_error ? g_strdup(run->read_error) :
+        run->wait_error ? g_strdup(run->wait_error) :
+        run->stopping ? g_strdup("Command stopped.") :
+        g_subprocess_get_if_exited(process) ?
+            g_strdup_printf("Exit status: %d", g_subprocess_get_exit_status(process)) :
+            g_strdup("The shell was terminated.");
+    gtk_label_set_text(run->status, status);
+    gtk_widget_set_sensitive(run->input_row, FALSE);
+    g_autoptr(GList) inputs = gtk_container_get_children(GTK_CONTAINER(run->input_row));
+    for (GList *item = inputs; item; item = item->next)
+        g_signal_handlers_disconnect_by_data(item->data, run);
+    display_command_output(run, TRUE);
+    if (run->truncated) {
+        GtkTextIter end;
+        gtk_text_buffer_get_end_iter(run->buffer, &end);
+        gtk_text_buffer_insert(run->buffer, &end, "\n[Output truncated at 256 KiB]\n", -1);
+    }
+    GtkWidget *button = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
+    gtk_button_set_label(GTK_BUTTON(button), "_Close");
+}
+
 static void command_exited(GObject *process, GAsyncResult *result, gpointer data)
 {
     CommandRun *run = data;
     g_autoptr(GError) error = NULL;
-    run->finished = TRUE;
-    gboolean waited = g_subprocess_wait_finish(G_SUBPROCESS(process), result, &error);
-    g_autoptr(GtkWidget) dialog = g_weak_ref_get(&run->dialog);
-    if (dialog) {
-        g_signal_handlers_disconnect_by_data(dialog, run);
-        g_autofree char *status = !waited ? g_strdup(error->message) :
-            g_subprocess_get_if_exited(run->process) ?
-                g_strdup_printf("Exit status: %d", g_subprocess_get_exit_status(run->process)) :
-                g_strdup("The shell was terminated.");
-        gtk_label_set_text(run->status, status);
-        gtk_widget_set_sensitive(run->input_row, FALSE);
-        g_autoptr(GList) inputs = gtk_container_get_children(GTK_CONTAINER(run->input_row));
-        for (GList *item = inputs; item; item = item->next)
-            g_signal_handlers_disconnect_by_data(item->data, run);
-        display_command_output(run, TRUE);
-        if (run->truncated) {
-            GtkTextIter end;
-            gtk_text_buffer_get_end_iter(run->buffer, &end);
-            gtk_text_buffer_insert(run->buffer, &end, "\n[Output truncated at 256 KiB]\n", -1);
-        }
-        GtkWidget *button = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
-        gtk_button_set_label(GTK_BUTTON(button), "_Close");
+    run->waited = g_subprocess_wait_finish(G_SUBPROCESS(process), result, &error);
+    run->process_done = TRUE;
+    if (!run->waited) {
+        run->wait_error = g_strdup(error->message);
+        request_stop(run);
     }
+    finish_command_if_ready(run);
     command_run_free(run);
 }
 
-/* Drain the merged stdout and stderr pipe while retaining at most 256 KiB. */
+/* Drain the merged output pipe, retaining at most 256 KiB. Treat a real
+ * read failure as a stop rather than waiting on a process with a broken pipe. */
 static void command_output_ready(GObject *stream, GAsyncResult *result, gpointer data)
 {
     CommandRun *run = data;
-    g_autoptr(GBytes) chunk = g_input_stream_read_bytes_finish(G_INPUT_STREAM(stream), result, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) chunk = g_input_stream_read_bytes_finish(G_INPUT_STREAM(stream), result, &error);
     gsize size = 0;
     const guint8 *bytes = chunk ? g_bytes_get_data(chunk, &size) : NULL;
     if (!size || run->stopping) {
-        g_subprocess_wait_async(run->process, NULL, command_exited, run);
+        run->output_done = TRUE;
+        if (error && !run->stopping) {
+            run->read_error = g_strdup(error->message);
+            request_stop(run);
+        } else if (!run->stopping) {
+            command_process_output_done(run->process);
+        }
+        finish_command_if_ready(run);
+        command_run_free(run);
         return;
     }
     gsize take = MIN(size, OUTPUT_LIMIT - run->output->len);
@@ -479,7 +518,7 @@ static gboolean command_path_is_safe(const char *path)
 #endif
 
 /* Spawn the platform shell without interpolating document paths into user commands. */
-static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *command, GError **error)
+static CommandProcess *spawn_command(CommandRun *run, GFile *file, const char *command, GError **error)
 {
     g_autoptr(GFile) directory = file ? g_file_get_parent(file) : NULL;
     g_autofree char *cwd = directory ? g_file_get_path(directory) : NULL;
@@ -535,15 +574,11 @@ static GSubprocess *spawn_command(CommandRun *run, GFile *file, const char *comm
         return NULL;
     g_autofree char *quoted = g_strdup_printf("\"%s\"", run->script);
     g_subprocess_launcher_setenv(launcher, "TARBOEDIT_COMMAND_SCRIPT", quoted, TRUE);
-    const char *system_root = g_getenv("SystemRoot");
-    g_autofree char *cmd = system_root ? g_build_filename(system_root, "System32", "cmd.exe", NULL)
-                                       : g_strdup("cmd.exe");
-    return g_subprocess_launcher_spawn(launcher, error, cmd, "/D", "/Q", "/V:OFF", "/C",
-                                       "%TARBOEDIT_COMMAND_SCRIPT%", NULL);
+    return command_process_spawn(launcher, NULL, error);
 #else
     (void)run;
     g_autofree char *script = bash_command_text(command);
-    return g_subprocess_launcher_spawn(launcher, error, "bash", "-c", script, NULL);
+    return command_process_spawn(launcher, script, error);
 #endif
 }
 
@@ -607,6 +642,11 @@ void shell_commands_run(GtkWindow *parent, const char *config_dir, GFile *file, 
     g_signal_connect(dialog, "destroy", G_CALLBACK(stop_command), run);
     gtk_widget_show_all(dialog);
     gtk_widget_grab_focus(GTK_WIDGET(run->input));
-    g_input_stream_read_bytes_async(g_subprocess_get_stdout_pipe(run->process), 8192,
+    /* Each asynchronous chain owns a reference until its last callback. */
+    g_ref_count_inc(&run->refs);
+    g_subprocess_wait_async(command_process_subprocess(run->process), NULL, command_exited, run);
+    g_ref_count_inc(&run->refs);
+    g_input_stream_read_bytes_async(g_subprocess_get_stdout_pipe(command_process_subprocess(run->process)), 8192,
         G_PRIORITY_DEFAULT, run->reader, command_output_ready, run);
+    command_run_free(run);
 }

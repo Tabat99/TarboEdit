@@ -31,7 +31,14 @@ add_custom_command(OUTPUT "${resources}"
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties("${resources}" PROPERTIES COMPILE_OPTIONS -Wno-overlength-strings)
 endif()
-add_executable(tarboedit src/editor.c src/dialog-chrome.c src/folding.c src/hover-menu.c src/line-ops.c src/about.c src/search.c src/language-picker.c src/profile.c src/udl-import.c src/shell-commands.c src/textfile.c "${resources}")
+add_executable(tarboedit
+    src/editor.c
+    src/tabs.c src/tab-layout.c src/file-drop.c
+    src/session.c src/session-storage.c src/file-io.c src/textfile.c src/bounded-file.c
+    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c
+    src/folding.c src/folding-limits.c src/hover-menu.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c src/search.c src/search-engine.c src/search-worker.c
+    src/language-picker.c src/profile.c src/profile-safety.c src/udl-import.c src/shell-commands.c src/command-process.c
+    "${resources}")
 if(WIN32)
     enable_language(RC)
     set(icon_resource "${CMAKE_CURRENT_BINARY_DIR}/tarboedit.rc")
@@ -91,4 +98,53 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
         "libc6 (>= 2.34), libgtk-3-0t64 (>= 3.24) | libgtk-3-0 (>= 3.24), libgtksourceview-4-0 (>= 4.0), libfontconfig1, libpangoft2-1.0-0")
     include(CPack)
+endif()
+
+# Headless regression tests; opt in on development builds.
+option(TARBOEDIT_BUILD_TESTS "Build TarboEdit regression tests" OFF)
+if(TARBOEDIT_BUILD_TESTS)
+    enable_testing()
+    add_executable(tarboedit-test-command-process tests/test-command-process.c src/command-process.c)
+    add_executable(tarboedit-test-bounded-file tests/test-bounded-file.c src/bounded-file.c)
+    add_executable(tarboedit-test-bulk-edit tests/test-bulk-edit.c src/bulk-edit.c)
+    add_executable(tarboedit-test-line-ops tests/test-line-ops.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c)
+    add_executable(tarboedit-test-folding-limits tests/test-folding-limits.c src/folding-limits.c)
+    add_executable(tarboedit-test-tab-layout tests/test-tab-layout.c src/tab-layout.c)
+    add_executable(tarboedit-test-session-storage tests/test-session-storage.c src/session-storage.c src/bounded-file.c)
+    add_executable(tarboedit-test-textfile tests/test-textfile.c src/textfile.c src/bounded-file.c)
+    add_executable(tarboedit-test-profile-safety tests/test-profile-safety.c src/profile-safety.c)
+    add_executable(tarboedit-test-search tests/test-search.c src/search-engine.c src/search-worker.c)
+    add_executable(tarboedit-test-preferences tests/test-preferences.c src/preferences.c src/bounded-file.c)
+    add_executable(tarboedit-test-appearance tests/test-appearance.c src/appearance.c src/preferences.c src/dialog-chrome.c src/bounded-file.c)
+    target_compile_definitions(tarboedit-test-appearance PRIVATE TARBOEDIT_VERSION="${tarboedit_version}")
+    if(WIN32)
+        target_link_libraries(tarboedit-test-appearance PRIVATE gdi32)
+    else()
+        target_link_libraries(tarboedit-test-appearance PRIVATE PkgConfig::FONTCONFIG)
+    endif()
+    foreach(test_target
+            tarboedit-test-command-process tarboedit-test-bounded-file tarboedit-test-tab-layout tarboedit-test-session-storage
+            tarboedit-test-textfile tarboedit-test-search tarboedit-test-profile-safety tarboedit-test-folding-limits tarboedit-test-bulk-edit tarboedit-test-line-ops
+            tarboedit-test-preferences tarboedit-test-appearance)
+        target_include_directories(${test_target} PRIVATE src)
+        target_link_libraries(${test_target} PRIVATE PkgConfig::GTK_SOURCE)
+        set_target_properties(${test_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+    endforeach()
+    add_test(NAME command-process COMMAND tarboedit-test-command-process)
+    add_test(NAME bounded-file COMMAND tarboedit-test-bounded-file)
+    add_test(NAME bulk-edit COMMAND tarboedit-test-bulk-edit)
+    add_test(NAME line-ops COMMAND tarboedit-test-line-ops)
+    set_tests_properties(line-ops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    add_test(NAME folding-limits COMMAND tarboedit-test-folding-limits)
+    add_test(NAME tab-layout COMMAND tarboedit-test-tab-layout)
+    add_test(NAME session-storage COMMAND tarboedit-test-session-storage)
+    add_test(NAME textfile COMMAND tarboedit-test-textfile)
+    add_test(NAME search COMMAND tarboedit-test-search)
+    add_test(NAME profile-safety COMMAND tarboedit-test-profile-safety)
+    add_test(NAME preferences COMMAND tarboedit-test-preferences)
+    add_test(NAME appearance COMMAND tarboedit-test-appearance)
+    set_tests_properties(command-process bounded-file preferences search profile-safety PROPERTIES TIMEOUT 20)
 endif()

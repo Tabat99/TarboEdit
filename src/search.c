@@ -6,31 +6,16 @@
 
 #include "dialog-chrome.h"
 #include "search.h"
+#include "search-engine.h"
 #include "folding.h"
-
-#define SEARCH_RESULTS_LIMIT 1000u
-#define SEARCH_MEMORY_LIMIT (32u * 1024 * 1024)
-
-typedef enum { MODE_NORMAL, MODE_EXTENDED, MODE_REGEX } SearchMode;
-typedef enum {
-    FIND_NEXT = 1, COUNT, FIND_ALL, FIND_OPEN, REPLACE_ONE, REPLACE_ALL, REPLACE_OPEN, SWAP,
-    COPY_TO_REPLACE, COPY_TO_FIND
-} SearchAction;
-
-typedef struct {
-    int start, end;
-    int char_start, char_end;
-    char *replacement;
-} Match;
-
-typedef struct {
-    char *text;
-    GArray *matches;
-    guint64 count;
-} Scan;
+#include "bulk-edit.h"
+#include "bulk-edit-buffer.h"
 
 typedef struct {
     GtkDialog *dialog;
+    gboolean closed;
+    GtkTextBuffer **buffers;
+    guint64 *generations;
     GtkEntry *needle, *replacement;
     GtkComboBox *mode;
     GtkToggleButton *case_sensitive, *whole_word, *backward, *wrap, *selection, *dot;
@@ -43,245 +28,15 @@ typedef struct {
     GtkTextMark *selection_start, *selection_end;
     char *previous_needle;
     int previous_zero;
+    gboolean selection_navigation_started;
     void (*activate)(GtkTextView *, gpointer);
     gpointer data;
 } Search;
 
-/* Decode supported Find and Replace escape sequences into UTF-8 text. */
-static char *extended_text(const char *input, GError **error)
-{
-    g_autoptr(GString) output = g_string_new(NULL);
-    for (const char *p = input; *p; ++p) {
-        if (*p != '\\' || !p[1]) {
-            g_string_append_c(output, *p);
-            continue;
-        }
-        const char escape = *++p;
-        switch (escape) {
-        case 'n': g_string_append_c(output, '\n'); continue;
-        case 'r': g_string_append_c(output, '\r'); continue;
-        case 't': g_string_append_c(output, '\t'); continue;
-        case '\\': g_string_append_c(output, '\\'); continue;
-        case '0': break;
-        default: {
-            const char *formats = "bodxu";
-            const char *form = strchr(formats, escape);
-            if (!form) {
-                g_string_append_c(output, '\\');
-                g_string_append_c(output, escape);
-                continue;
-            }
-            const guint bases[] = {2, 8, 10, 16, 16};
-            const guint digits[] = {8, 3, 3, 2, 4};
-            guint index = form - formats, value = 0;
-            for (guint digit = 0; digit < digits[index]; ++digit) {
-                int parsed = g_ascii_xdigit_value(p[1]);
-                if (parsed < 0 || (guint)parsed >= bases[index])
-                    goto invalid;
-                value = value * bases[index] + parsed;
-                ++p;
-            }
-            if (value && (escape == 'u' || value <= 255) && g_unichar_validate(value)) {
-                g_string_append_unichar(output, value);
-                continue;
-            }
-            break;
-        }}
-invalid:
-        g_set_error_literal(error, G_REGEX_ERROR, G_REGEX_ERROR_REPLACE,
-                            "Invalid extended escape. The editor cannot store NUL characters.");
-        return NULL;
-    }
-    return g_string_free(g_steal_pointer(&output), FALSE);
-}
-
-/*
- * Compile the pattern and apply the user's literal, word, case, and newline
- * settings.
- */
-static GRegex *compile_search(const char *input, int mode, gboolean case_sensitive,
-                              gboolean whole_word, gboolean dot_all, GError **error)
-{
-    if (!*input) {
-        g_set_error_literal(error, G_REGEX_ERROR, G_REGEX_ERROR_COMPILE, "Enter text to find.");
-        return NULL;
-    }
-    g_autofree char *extended = mode == MODE_EXTENDED ? extended_text(input, error) : NULL;
-    if (mode == MODE_EXTENDED && !extended)
-        return NULL;
-    g_autofree char *literal = mode != MODE_REGEX ? g_regex_escape_string(extended ? extended : input, -1) : NULL;
-    const char *pattern = literal ? literal : input;
-    g_autofree char *words = whole_word ?
-        g_strdup_printf("(?<![\\p{L}\\p{M}\\p{N}_])(?:%s)(?![\\p{L}\\p{M}\\p{N}_])", pattern) : NULL;
-    GRegexCompileFlags flags = G_REGEX_MULTILINE | G_REGEX_NEWLINE_ANYCRLF;
-    if (!case_sensitive)
-        flags |= G_REGEX_CASELESS;
-    if (mode == MODE_REGEX && dot_all)
-        flags |= G_REGEX_DOTALL;
-    return g_regex_new(words ? words : pattern, flags, 0, error);
-}
-
-/* Translate supported dollar-style references into GLib replacement syntax. */
-static char *regex_replacement(const char *input)
-{
-    GString *output = g_string_new(NULL);
-    for (const char *p = input; *p; ++p) {
-        if (*p == '\\' && p[1]) {
-            g_string_append_c(output, *p++);
-        } else if (*p == '$' && p[1] == '$') {
-            ++p;
-        } else if (*p == '$' && p[1] == '&') {
-            g_string_append(output, "\\g<0>");
-            ++p;
-            continue;
-        } else if (*p == '$' && g_ascii_isdigit(p[1])) {
-            g_string_append(output, "\\g<");
-            while (g_ascii_isdigit(p[1]))
-                g_string_append_c(output, *++p);
-            g_string_append_c(output, '>');
-            continue;
-        } else if (*p == '$' && p[1] == '{') {
-            const char *end = strchr(p + 2, '}');
-            if (end && end > p + 2) {
-                g_string_append(output, "\\g<");
-                g_string_append_len(output, p + 2, end - p - 2);
-                g_string_append_c(output, '>');
-                p = end;
-                continue;
-            }
-        }
-        g_string_append_c(output, *p);
-    }
-    return g_string_free(output, FALSE);
-}
-
-/* Free any replacement string owned by a match record. */
-static void match_clear(gpointer value)
-{
-    Match *match = value;
-    g_free(match->replacement);
-}
-
-/*
- * Scan the requested range, retaining only the records needed for the
- * selected action.
- */
-static gboolean collect_matches(GRegex *regex, Scan *scan, int first, int last,
-                                int action, int left, int right, int previous_zero,
-                                gboolean backward, gboolean wrap, const char *replacement,
-                                gboolean regex_mode, guint *rows, gsize *budget, GError **error)
-{
-    gboolean navigation = action == FIND_NEXT || action == REPLACE_ONE;
-    gsize original_size = replacement ? strlen(scan->text) : 0;
-    gsize result_size = original_size;
-    Match chosen = {.start = -1}, fallback = {.start = -1};
-    g_autoptr(GMatchInfo) info = NULL;
-    g_autoptr(GArray) matches = g_array_new(FALSE, FALSE, sizeof(Match));
-    g_array_set_clear_func(matches, match_clear);
-    /*
-     * Match against the full snapshot so anchors and lookarounds retain their
-     * normal context. Limit accepted matches to the requested range.
-     */
-    g_regex_match_full(regex, scan->text, -1, first, 0, &info, error);
-    if (*error)
-        return FALSE;
-    while (g_match_info_matches(info)) {
-        Match match = {0};
-        g_match_info_fetch_pos(info, 0, &match.start, &match.end);
-        if (match.start > last)
-            break;
-        if (match.end > last) {
-            if (!g_match_info_next(info, error))
-                break;
-            continue;
-        }
-        ++scan->count;
-        gboolean selected = FALSE;
-        if (navigation) {
-            gboolean repeated = left == right && left == previous_zero &&
-                                match.start == left && match.end == left;
-            selected = action == REPLACE_ONE && match.start == left && match.end == right &&
-                       (left != right || repeated);
-            /*
-             * Keep a wraparound candidate separately from the candidate in
-             * the requested direction. An exact selection takes priority when
-             * replacing one match.
-             */
-            if (!selected) {
-                if (wrap && (backward || fallback.start < 0))
-                    fallback = match;
-                if (!repeated && (backward ? match.end <= left : match.start >= right)) {
-                    chosen = match;
-                    if (!backward)
-                        break;
-                }
-            }
-        }
-
-        gboolean keep = selected || (!navigation && replacement);
-        if (!navigation && !replacement && action != COUNT && *rows) {
-            --*rows;
-            keep = TRUE;
-        }
-        if (keep) {
-            if (replacement) {
-                match.replacement = regex_mode ?
-                    g_match_info_expand_references(info, replacement, error) : g_strdup(replacement);
-                if (!match.replacement)
-                    return FALSE;
-                if (!g_utf8_validate(match.replacement, -1, NULL)) {
-                    g_free(match.replacement);
-                    g_set_error_literal(error, G_REGEX_ERROR, G_REGEX_ERROR_REPLACE,
-                                        "The replacement is not valid Unicode text.");
-                    return FALSE;
-                }
-                gsize replacement_size = strlen(match.replacement);
-                gsize cost = sizeof match + replacement_size + 1;
-                result_size = result_size - (match.end - match.start) + replacement_size;
-                if (cost > *budget) {
-                    g_free(match.replacement);
-                    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-                                        "The replacements exceed the 32 MiB operation limit.");
-                    return FALSE;
-                }
-                *budget -= cost;
-            }
-            g_array_append_val(matches, match);
-        }
-        if (selected || !g_match_info_next(info, error))
-            break;
-    }
-    if (*error)
-        return FALSE;
-    if (navigation && !matches->len) {
-        Match match = chosen.start >= 0 ? chosen : fallback;
-        if (match.start >= 0)
-            g_array_append_val(matches, match);
-    }
-    if (result_size > MAX(original_size, SEARCH_MEMORY_LIMIT)) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-                            "The replacement would grow this document beyond 32 MiB.");
-        return FALSE;
-    }
-    /* GTK needs character offsets. Walk the UTF-8 snapshot once in match order. */
-    const char *previous = scan->text;
-    int offset = 0;
-    for (guint i = 0; i < matches->len; ++i) {
-        Match *match = &g_array_index(matches, Match, i);
-        const char *start = scan->text + match->start, *end = scan->text + match->end;
-        match->char_start = offset + g_utf8_pointer_to_offset(previous, start);
-        match->char_end = match->char_start + g_utf8_pointer_to_offset(start, end);
-        previous = end;
-        offset = match->char_end;
-    }
-    scan->matches = g_steal_pointer(&matches);
-    return TRUE;
-}
-
 /* Get the text buffer for an indexed search document. */
 static GtkTextBuffer *buffer_at(const Search *search, guint index)
 {
-    return gtk_text_view_get_buffer(search->documents[index].view);
+    return search->buffers[index];
 }
 
 /* Convert a GTK character position to a UTF-8 byte offset in the snapshot. */
@@ -310,6 +65,9 @@ static void show_match(Search *search, guint index, const Match *match)
     GtkTextIter start, end;
     match_iters(buffer, match, &start, &end);
     search->active = index;
+    if (index == search->original && search->selection_start &&
+        gtk_toggle_button_get_active(search->selection))
+        search->selection_navigation_started = TRUE;
     search->activate(search->documents[index].view, search->data);
     folding_reveal(GTK_SOURCE_VIEW(search->documents[index].view), &start);
     folding_reveal(GTK_SOURCE_VIEW(search->documents[index].view), &end);
@@ -346,24 +104,152 @@ static gboolean checked(GtkToggleButton *button)
     return gtk_toggle_button_get_active(button);
 }
 
-/* Free the document snapshot and its retained search matches. */
-static void scan_clear(gpointer data)
+/* Only an immutable snapshot crosses the process boundary. The editor can
+ * terminate the worker if a single regex call exceeds the remaining budget. */
+typedef struct {
+    GSubprocess *process;
+    GCancellable *cancel;
+    GMainLoop *loop;
+    GtkWidget *dialog;
+    guint show_id, timeout_id;
+    gboolean done, timed_out, cancelled;
+    GBytes *output;
+    GError *error;
+} SearchWait;
+
+static void cancel_search_wait(SearchWait *wait)
 {
-    Scan *scan = data;
-    g_free(scan->text);
-    g_clear_pointer(&scan->matches, g_array_unref);
+    if (wait->done)
+        return;
+    wait->cancelled = TRUE;
+    g_subprocess_force_exit(wait->process);
+    g_cancellable_cancel(wait->cancel);
+}
+
+static void search_wait_response(GtkDialog *dialog, int response, gpointer data)
+{
+    (void)dialog;
+    (void)response;
+    cancel_search_wait(data);
+}
+
+static void search_wait_destroy(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    cancel_search_wait(data);
+}
+
+static gboolean show_search_wait(gpointer data)
+{
+    SearchWait *wait = data;
+    wait->show_id = 0;
+    if (!wait->done && !wait->cancelled)
+        gtk_widget_show_all(wait->dialog);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean search_wait_timeout(gpointer data)
+{
+    SearchWait *wait = data;
+    wait->timeout_id = 0;
+    wait->timed_out = TRUE;
+    cancel_search_wait(wait);
+    return G_SOURCE_REMOVE;
+}
+
+static void search_worker_finished(GObject *source, GAsyncResult *result, gpointer data)
+{
+    SearchWait *wait = data;
+    if (!g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &wait->output, NULL, &wait->error) && !wait->error)
+        g_set_error_literal(&wait->error, G_IO_ERROR, G_IO_ERROR_FAILED, "Search worker communication failed.");
+    wait->done = TRUE;
+    g_main_loop_quit(wait->loop);
+}
+
+static gboolean run_search_worker(Search *search, const SearchRequest *request, Scan *scan,
+                                   guint *rows, gsize *budget, gint64 deadline, GError **error)
+{
+    gint64 remaining = deadline - g_get_monotonic_time();
+    if (remaining <= 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "Search exceeded the 10 second time limit.");
+        return FALSE;
+    }
+    g_autoptr(GBytes) bytes = search_request_encode(request);
+    g_autoptr(GSubprocess) process = search_worker_spawn(error);
+    if (!process)
+        return FALSE;
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(search->dialog),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_CANCEL, "Searching…");
+    g_autoptr(GtkWidget) dialog_owner = g_object_ref_sink(dialog);
+    style_dialog(dialog);
+    SearchWait wait = {.process = process, .cancel = cancel, .loop = loop, .dialog = dialog};
+    g_signal_connect(dialog, "response", G_CALLBACK(search_wait_response), &wait);
+    g_signal_connect(dialog, "destroy", G_CALLBACK(search_wait_destroy), &wait);
+    gtk_widget_set_sensitive(GTK_WIDGET(search->dialog), FALSE);
+    wait.show_id = g_timeout_add(150, show_search_wait, &wait);
+    remaining = deadline - g_get_monotonic_time();
+    wait.timeout_id = g_timeout_add((guint)MAX(1, (remaining + 999) / 1000), search_wait_timeout, &wait);
+    g_subprocess_communicate_async(process, bytes, cancel, search_worker_finished, &wait);
+    g_main_loop_run(loop);
+    if (wait.show_id)
+        g_source_remove(wait.show_id);
+    if (wait.timeout_id)
+        g_source_remove(wait.timeout_id);
+    g_signal_handlers_disconnect_by_data(dialog, &wait);
+    gtk_widget_destroy(dialog);
+    if (!search->closed)
+        gtk_widget_set_sensitive(GTK_WIDGET(search->dialog), TRUE);
+    g_autoptr(GBytes) output = wait.output;
+    g_autoptr(GError) failure = wait.error;
+
+    if (wait.timed_out || g_get_monotonic_time() > deadline) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "Search exceeded the 10 second time limit.");
+        return FALSE;
+    }
+    if (wait.cancelled || search->closed) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Search cancelled.");
+        return FALSE;
+    }
+    if (failure) {
+        g_propagate_error(error, g_steal_pointer(&failure));
+        return FALSE;
+    }
+    if (!g_subprocess_get_successful(process)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The search worker stopped before producing results.");
+        return FALSE;
+    }
+    return search_response_decode(output, scan, rows, budget, error);
+}
+
+static gboolean results_current(Search *search, GArray *scans)
+{
+    if (search->closed)
+        return FALSE;
+    for (guint i = 0; i < scans->len; ++i) {
+        Scan *scan = &g_array_index(scans, Scan, i);
+        if (scan->matches && scan->generation != search->generations[i]) {
+            gtk_label_set_text(search->status, "A document changed during the search. Run the search again.");
+            return FALSE;
+        }
+    }
+    return TRUE;
 }
 
 /*
  * Capture searchable text and run the operation on the active tab or all open
  * tabs.
  */
-static GArray *scan_documents(Search *search, GRegex *regex, int action,
-                              const char *replacement, gboolean regex_mode, GError **error)
+static GArray *scan_documents(Search *search, const char *pattern, int mode, int action,
+                              const char *replacement, GError **error)
 {
     gboolean all = action == FIND_OPEN || action == REPLACE_OPEN;
     guint rows = SEARCH_RESULTS_LIMIT;
     gsize budget = SEARCH_MEMORY_LIMIT;
+    guint edit_count = 0;
+    gint64 deadline = g_get_monotonic_time() + SEARCH_WORKER_TIMEOUT_US;
     g_autoptr(GArray) scans = g_array_new(FALSE, TRUE, sizeof(Scan));
     g_array_set_clear_func(scans, scan_clear);
     g_array_set_size(scans, search->count);
@@ -372,27 +258,56 @@ static GArray *scan_documents(Search *search, GRegex *regex, int action,
             continue;
         Scan *scan = &g_array_index(scans, Scan, i);
         GtkTextBuffer *buffer = buffer_at(search, i);
+        if ((gsize)gtk_text_buffer_get_char_count(buffer) > SEARCH_MEMORY_LIMIT) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "The document exceeds the 32 MiB search snapshot limit.");
+            return NULL;
+        }
+        scan->generation = search->generations[i];
         GtkTextIter start, end, selected_start, selected_end;
         gtk_text_buffer_get_bounds(buffer, &start, &end);
         gtk_text_buffer_get_selection_bounds(buffer, &selected_start, &selected_end);
-        scan->text = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
+        scan->text = bulk_buffer_snapshot(&start, &end, SEARCH_MEMORY_LIMIT);
+        if (!scan->text) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "The document exceeds the 32 MiB search snapshot limit.");
+            return NULL;
+        }
 
-        if (!all && (action == COUNT || action == REPLACE_ALL) &&
-            checked(search->selection)) {
+        int first = byte_offset(scan->text, &start);
+        int last = byte_offset(scan->text, &end);
+        int left = byte_offset(scan->text, &selected_start);
+        int right = byte_offset(scan->text, &selected_end);
+        gboolean scoped = !all && i == search->original && search->selection_start &&
+                          checked(search->selection);
+        gboolean backward = checked(search->backward);
+        if (scoped) {
             gtk_text_buffer_get_iter_at_mark(buffer, &start, search->selection_start);
             gtk_text_buffer_get_iter_at_mark(buffer, &end, search->selection_end);
+            first = byte_offset(scan->text, &start);
+            last = byte_offset(scan->text, &end);
+            selection_navigation(action, first, last, &left, &right, backward,
+                                 search->selection_navigation_started);
         } else if (!all && !checked(search->wrap) && (action == COUNT || action == REPLACE_ALL)) {
-            if (checked(search->backward))
-                end = selected_end;
+            if (backward)
+                last = right;
             else
-                start = selected_start;
+                first = left;
         }
-        if (!collect_matches(regex, scan, byte_offset(scan->text, &start), byte_offset(scan->text, &end),
-                             action, byte_offset(scan->text, &selected_start),
-                             byte_offset(scan->text, &selected_end), search->previous_zero,
-                             checked(search->backward), checked(search->wrap),
-                             replacement, regex_mode, &rows, &budget, error))
+        SearchRequest request = {.text = scan->text, .pattern = pattern, .replacement = replacement,
+            .mode = mode, .action = action, .first = first, .last = last, .left = left, .right = right,
+            .previous_zero = search->previous_zero, .case_sensitive = checked(search->case_sensitive),
+            .whole_word = checked(search->whole_word), .dot_all = checked(search->dot),
+            .backward = backward, .wrap = checked(search->wrap), .rows = rows, .budget = budget};
+        if (!run_search_worker(search, &request, scan, &rows, &budget, deadline, error))
             return NULL;
+        if (replacement && (action == REPLACE_ALL || action == REPLACE_OPEN)) {
+            /* All tabs are checked before a single modification is applied. */
+            if (scan->matches->len > BULK_EDIT_COUNT_LIMIT - edit_count) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                    "Bulk replacement is limited to 25,000 edits per operation. Use a smaller selection.");
+                return NULL;
+            }
+            edit_count += scan->matches->len;
+        }
         g_clear_pointer(&scan->text, g_free);
     }
     return g_steal_pointer(&scans);
@@ -460,6 +375,7 @@ static void show_results(Search *search, GArray *scans)
     GtkWidget *dialog = gtk_dialog_new_with_buttons("Search Results", GTK_WINDOW(search->dialog),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Close", GTK_RESPONSE_CLOSE, "_Go to Match", GTK_RESPONSE_ACCEPT, NULL);
+    g_autoptr(GtkWidget) dialog_owner = g_object_ref_sink(dialog);
     style_dialog(dialog);
 
     gtk_window_set_default_size(GTK_WINDOW(dialog), 650, 380);
@@ -474,13 +390,16 @@ static void show_results(Search *search, GArray *scans)
     gtk_container_add(GTK_CONTAINER(scroll), view);
     gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), scroll, TRUE, TRUE, 0);
     gtk_widget_show_all(dialog);
-    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+    while (!search->closed && gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        if (search->closed)
+            break;
         GtkTreeIter iter;
         if (gtk_tree_selection_get_selected(gtk_tree_view_get_selection(tree), NULL, &iter)) {
             guint document, index;
             gtk_tree_model_get(GTK_TREE_MODEL(store), &iter, RESULT_DOC, &document, RESULT_INDEX, &index, -1);
             Scan *scan = &g_array_index(scans, Scan, document);
-            show_match(search, document, &g_array_index(scan->matches, Match, index));
+            if (results_current(search, scans))
+                show_match(search, document, &g_array_index(scan->matches, Match, index));
             break;
         }
     }
@@ -493,6 +412,7 @@ static gboolean confirm_all(Search *search, guint64 count)
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(search->dialog),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
         "Replace %" G_GUINT64_FORMAT " matches in open tabs?", count);
+    g_autoptr(GtkWidget) dialog_owner = g_object_ref_sink(dialog);
     style_dialog(dialog);
     gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL,
                            "_Replace All", GTK_RESPONSE_ACCEPT, NULL);
@@ -508,7 +428,7 @@ static gboolean confirm_all(Search *search, guint64 count)
  */
 static void run_search(Search *search, int action)
 {
-    const char *input = gtk_entry_get_text(search->needle);
+    g_autofree char *input = g_strdup(gtk_entry_get_text(search->needle));
     if (action == SWAP || action == COPY_TO_FIND || action == COPY_TO_REPLACE) {
         g_autofree char *saved = g_strdup(input);
         if (action != COPY_TO_REPLACE)
@@ -524,12 +444,17 @@ static void run_search(Search *search, int action)
     g_autofree char *replacement = NULL;
     g_autoptr(GArray) scans = NULL;
     g_autofree char *status = NULL;
-    g_autoptr(GRegex) regex = compile_search(input, mode, checked(search->case_sensitive),
-        checked(search->whole_word), checked(search->dot), &error);
-    if (!regex)
+    if (!*input || strlen(input) > SEARCH_PATTERN_LIMIT) {
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "Enter a search expression of at most 32 KiB.");
         goto failed;
+    }
     if (replacing) {
         const char *value = gtk_entry_get_text(search->replacement);
+        if (strlen(value) > SEARCH_PATTERN_LIMIT) {
+            g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, "The replacement exceeds 32 KiB.");
+            goto failed;
+        }
         if (mode == MODE_EXTENDED) {
             replacement = extended_text(value, &error);
             if (!replacement)
@@ -548,11 +473,15 @@ static void run_search(Search *search, int action)
         search->previous_needle = g_strdup(input);
         search->previous_zero = -1;
     }
-    scans = scan_documents(search, regex, action, replacement, mode == MODE_REGEX, &error);
+    scans = scan_documents(search, input, mode, action, replacement, &error);
     if (!scans)
         goto failed;
+    if (!results_current(search, scans))
+        return;
     if (action == FIND_NEXT || action == REPLACE_ONE) {
         FindResult result = find_one(search, &g_array_index(scans, Scan, search->active), replacing);
+        if (result != NO_MATCH && search->active == search->original && checked(search->selection))
+            search->selection_navigation_started = TRUE;
         if (result == NO_MATCH) {
             gtk_label_set_text(search->status, "No further matches.");
         } else if (result == MATCH_SELECTED) {
@@ -560,9 +489,16 @@ static void run_search(Search *search, int action)
         } else {
             const char *message = "Replaced one match.";
             if (!checked(search->stay)) {
-                g_autoptr(GArray) next = scan_documents(search, regex, FIND_NEXT, NULL, FALSE, &error);
-                if (next && find_one(search, &g_array_index(next, Scan, search->active), FALSE) == MATCH_SELECTED)
+                g_autoptr(GArray) next = scan_documents(search, input, mode, FIND_NEXT, NULL, &error);
+                if (search->closed)
+                    return;
+                if (next && results_current(search, next) && find_one(search, &g_array_index(next, Scan, search->active), FALSE) == MATCH_SELECTED)
                     message = "Replaced one match. Next match selected.";
+                else if (!next && error) {
+                    g_autofree char *detail = g_strdup_printf("Replaced one match. %s", error->message);
+                    gtk_label_set_text(search->status, detail);
+                    return;
+                }
             }
             gtk_label_set_text(search->status, message);
         }
@@ -577,6 +513,8 @@ static void run_search(Search *search, int action)
     }
     if (replacing && total) {
         if (action == REPLACE_OPEN && checked(search->confirm) && !confirm_all(search, total))
+            return;
+        if (!results_current(search, scans))
             return;
         for (guint i = 0; i < scans->len; ++i) {
             Scan *scan = &g_array_index(scans, Scan, i);
@@ -596,6 +534,8 @@ static void run_search(Search *search, int action)
     return;
 
 failed:
+    if (search->closed)
+        return;
     gtk_label_set_text(search->status, error ? error->message : "Search failed.");
 }
 
@@ -629,6 +569,7 @@ static void option_changed(GtkWidget *widget, gpointer data)
     if (search->active != search->original)
         gtk_toggle_button_set_active(search->selection, FALSE);
     search->previous_zero = -1;
+    search->selection_navigation_started = FALSE;
 }
 
 /*
@@ -671,6 +612,19 @@ static void operation(GtkGrid *grid, int column, int row, const char *label, Sea
     g_signal_connect(button, "clicked", G_CALLBACK(dispatch), GINT_TO_POINTER(action));
 }
 
+static void search_closed(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    Search *search = data;
+    search->closed = TRUE;
+}
+
+static void search_buffer_changed(GtkTextBuffer *buffer, gpointer data)
+{
+    (void)buffer;
+    ++*(guint64 *)data;
+}
+
 /*
  * Build and run the Find or Replace dialog, then return its options to the
  * caller.
@@ -681,11 +635,20 @@ void search_dialog(GtkWindow *parent, SearchDocument *documents, guint count, gu
 {
     Search search = {.documents = documents, .count = count, .active = active,
         .original = active, .previous_zero = -1, .activate = activate, .data = data};
+    search.buffers = g_new0(GtkTextBuffer *, count);
+    search.generations = g_new0(guint64, count);
+    for (guint i = 0; i < count; ++i) {
+        g_object_ref(documents[i].view);
+        search.buffers[i] = g_object_ref(gtk_text_view_get_buffer(documents[i].view));
+        g_signal_connect(search.buffers[i], "changed", G_CALLBACK(search_buffer_changed), &search.generations[i]);
+    }
     GtkWidget *dialog = gtk_dialog_new_with_buttons(replace ? "Replace" : "Find", parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_USE_HEADER_BAR,
         "_Close", GTK_RESPONSE_CLOSE, "_Find Next", FIND_NEXT, NULL);
     style_dialog(dialog);
+    g_autoptr(GtkWidget) dialog_owner = g_object_ref_sink(dialog);
     search.dialog = GTK_DIALOG(dialog);
+    g_signal_connect(dialog, "destroy", G_CALLBACK(search_closed), &search);
 
 
     GtkTextBuffer *original = buffer_at(&search, active);
@@ -765,6 +728,9 @@ void search_dialog(GtkWindow *parent, SearchDocument *documents, guint count, gu
     g_signal_connect(search.case_sensitive, "toggled", G_CALLBACK(option_changed), &search);
     g_signal_connect(search.whole_word, "toggled", G_CALLBACK(option_changed), &search);
     g_signal_connect(search.dot, "toggled", G_CALLBACK(option_changed), &search);
+    g_signal_connect(search.selection, "toggled", G_CALLBACK(option_changed), &search);
+    g_signal_connect(search.backward, "toggled", G_CALLBACK(option_changed), &search);
+    g_signal_connect(search.wrap, "toggled", G_CALLBACK(option_changed), &search);
 
     gtk_dialog_set_default_response(search.dialog, FIND_NEXT);
     gtk_widget_show_all(dialog);
@@ -772,32 +738,42 @@ void search_dialog(GtkWindow *parent, SearchDocument *documents, guint count, gu
     gtk_editable_select_region(GTK_EDITABLE(search.needle), 0, -1);
     int action;
     option_changed(NULL, &search);
-    while ((action = gtk_dialog_run(search.dialog)) > 0) {
+    while (!search.closed && (action = gtk_dialog_run(search.dialog)) > 0) {
         run_search(&search, action);
-        if (search.active != search.original)
+        if (!search.closed && search.active != search.original)
             option_changed(NULL, &search);
     }
 
-    g_free(preferences->needle);
-    preferences->needle = g_strdup(gtk_entry_get_text(search.needle));
-    if (replace) {
-        g_free(preferences->replacement);
-        preferences->replacement = g_strdup(gtk_entry_get_text(search.replacement));
-        preferences->stay_at_replacement = checked(search.stay);
-        preferences->skip_bulk_confirmation = !checked(search.confirm);
+    if (!search.closed) {
+        g_free(preferences->needle);
+        preferences->needle = g_strdup(gtk_entry_get_text(search.needle));
+        if (replace) {
+            g_free(preferences->replacement);
+            preferences->replacement = g_strdup(gtk_entry_get_text(search.replacement));
+            preferences->stay_at_replacement = checked(search.stay);
+            preferences->skip_bulk_confirmation = !checked(search.confirm);
+        }
+        preferences->mode = gtk_combo_box_get_active(search.mode);
+        preferences->case_sensitive = checked(search.case_sensitive);
+        preferences->whole_word = checked(search.whole_word);
+        preferences->backward = checked(search.backward);
+        preferences->no_wrap = !checked(search.wrap);
+        preferences->selection = checked(search.selection);
+        preferences->dot_all = checked(search.dot);
     }
-    preferences->mode = gtk_combo_box_get_active(search.mode);
-    preferences->case_sensitive = checked(search.case_sensitive);
-    preferences->whole_word = checked(search.whole_word);
-    preferences->backward = checked(search.backward);
-    preferences->no_wrap = !checked(search.wrap);
-    preferences->selection = checked(search.selection);
-    preferences->dot_all = checked(search.dot);
     if (search.selection_start) {
         gtk_text_buffer_delete_mark(original, search.selection_start);
         gtk_text_buffer_delete_mark(original, search.selection_end);
     }
     g_free(search.previous_needle);
+    for (guint i = 0; i < count; ++i) {
+        g_signal_handlers_disconnect_by_data(search.buffers[i], &search.generations[i]);
+        g_object_unref(search.buffers[i]);
+        g_object_unref(documents[i].view);
+    }
+    g_free(search.buffers);
+    g_free(search.generations);
     g_signal_handlers_disconnect_by_data(dialog, &search);
-    gtk_widget_destroy(dialog);
+    if (!search.closed)
+        gtk_widget_destroy(dialog);
 }

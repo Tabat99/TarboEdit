@@ -13,8 +13,8 @@
  * to date.
  */
 void folding_attach(GtkSourceView *view);
-/* Collapse or expand all folds in the view, then refresh the hidden ranges. */
-void folding_set_all(GtkSourceView *view, gboolean collapsed);
+/* Collapse or expand all folds; return FALSE if folding exceeds the safety limits. */
+gboolean folding_set_all(GtkSourceView *view, gboolean collapsed);
 /* Expand folds that would hide a requested search or navigation position. */
 void folding_reveal(GtkSourceView *view, const GtkTextIter *position);
 

@@ -5,6 +5,9 @@
  */
 
 #include "line-ops.h"
+#include "bulk-edit.h"
+#include "bulk-edit-buffer.h"
+#include "textfile.h"
 
 #include <string.h>
 
@@ -13,9 +16,8 @@
  * cursor.
  */
 static void replace_range(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIter *end,
-                          const char *replacement, gboolean select)
+                          const char *original, const char *replacement, gboolean select)
 {
-    g_autofree char *original = gtk_text_buffer_get_text(buffer, start, end, TRUE);
     if (g_str_equal(original, replacement))
         return;
 
@@ -56,8 +58,43 @@ static gint compare_lines(gconstpointer a, gconstpointer b)
     return g_utf8_collate(*(char *const *)a, *(char *const *)b);
 }
 
+static gboolean bulk_edit_error(GError **error, const char *message)
+{
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE, message);
+    return FALSE;
+}
+
+static guint range_line_count(const GtkTextIter *start, const GtkTextIter *end)
+{
+    int lines = gtk_text_iter_get_line(end) - gtk_text_iter_get_line(start);
+    return (guint)lines + (!gtk_text_iter_starts_line(end) || lines == 0);
+}
+
+static void selected_lines(GtkTextBuffer *buffer, GtkTextIter *start, GtkTextIter *end)
+{
+    gtk_text_buffer_get_selection_bounds(buffer, start, end);
+    gtk_text_iter_set_line_offset(start, 0);
+    if (!gtk_text_iter_starts_line(end) || gtk_text_iter_equal(start, end))
+        gtk_text_iter_forward_line(end);
+}
+
+gboolean line_indent_allowed(GtkTextBuffer *buffer, guint width, gboolean unindent, GError **error)
+{
+    GtkTextIter start, end;
+    selected_lines(buffer, &start, &end);
+    guint lines = range_line_count(&start, &end);
+    if (lines > BULK_EDIT_COUNT_LIMIT ||
+        !bulk_buffer_range_size(&start, &end, TEXTFILE_LIMIT, NULL))
+        return bulk_edit_error(error, "Indentation is limited to 25,000 lines and 32 MiB of selected text. Use a smaller selection.");
+    gsize size;
+    if (!unindent && (!bulk_buffer_size(buffer, TEXTFILE_LIMIT, &size) ||
+                      !bulk_growth_fits(size, lines, width, TEXTFILE_LIMIT)))
+        return bulk_edit_error(error, "Indentation could exceed the 32 MiB decoded document limit. Use a smaller selection.");
+    return TRUE;
+}
+
 /* Apply cleanup or sorting to whole selected lines or the entire buffer. */
-void line_operation(GtkTextBuffer *buffer, LineOperation operation)
+gboolean line_operation(GtkTextBuffer *buffer, LineOperation operation, GError **error)
 {
     GtkTextIter start, end;
     gboolean selected = gtk_text_buffer_get_selection_bounds(buffer, &start, &end);
@@ -68,6 +105,12 @@ void line_operation(GtkTextBuffer *buffer, LineOperation operation)
     } else {
         gtk_text_buffer_get_bounds(buffer, &start, &end);
     }
+
+    if (range_line_count(&start, &end) > BULK_CLEANUP_LINE_LIMIT)
+        return bulk_edit_error(error, "Line cleanup and sorting are limited to 200,000 lines. Use a smaller selection.");
+    g_autofree char *original = bulk_buffer_snapshot(&start, &end, TEXTFILE_LIMIT);
+    if (!original)
+        return bulk_edit_error(error, "Line operations are limited to 32 MiB of selected text. Use a smaller selection.");
 
     g_autoptr(GPtrArray) lines = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) separators = g_ptr_array_new_with_free_func(g_free);
@@ -87,8 +130,10 @@ void line_operation(GtkTextBuffer *buffer, LineOperation operation)
 
         if ((operation == REMOVE_EMPTY && !*line) ||
             (operation == REMOVE_BLANK && whitespace_only(line)) ||
-            (seen && !g_hash_table_add(seen, g_strdup(line))))
+            (seen && g_hash_table_contains(seen, line)))
             continue;
+        if (seen)
+            g_hash_table_add(seen, g_strdup(line));
 
         if (operation == TRIM_TRAILING) {
             char *tail = line + strlen(line);
@@ -114,66 +159,47 @@ void line_operation(GtkTextBuffer *buffer, LineOperation operation)
         if (i + 1 < lines->len || terminated)
             g_string_append(result, separators->pdata[i]);
     }
-    replace_range(buffer, &start, &end, result->str, selected);
+    replace_range(buffer, &start, &end, original, result->str, selected);
+    return TRUE;
 }
 
-/*
- * Classify the line separator at a byte position and report how many bytes it
- * uses.
- */
-static guint read_line_ending(const char *text, int *length)
-{
-    *length = 1;
-    if (*text == '\n')
-        return 1;
-    if (*text != '\r')
-        return 0;
-    if (text[1] != '\n')
-        return 4;
-    *length = 2;
-    return 2;
-}
-
-/* Classify the buffer as LF, CRLF, CR, mixed, or containing no line endings. */
+/* Classify EOLs in bounded chunks, including CRLF across a chunk boundary. */
 const char *line_ending_name(GtkTextBuffer *buffer)
 {
-    GtkTextIter start, end;
-    gtk_text_buffer_get_bounds(buffer, &start, &end);
-    g_autofree char *text = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
-    guint mask = 0;
-    /* Skip ordinary text and stop once two distinct separator types are found. */
-    for (const char *p = text; (p = strpbrk(p, "\r\n")) != NULL;) {
-        int length;
-        mask |= read_line_ending(p, &length);
-        if (mask & (mask - 1))
+    GtkTextIter at, end;
+    gtk_text_buffer_get_bounds(buffer, &at, &end);
+    EolScan scan = {0};
+    while (gtk_text_iter_compare(&at, &end) < 0) {
+        GtkTextIter next = at;
+        gtk_text_iter_forward_chars(&next, 16384);
+        g_autofree char *chunk = gtk_text_iter_get_text(&at, &next);
+        bulk_eol_scan(&scan, chunk, strlen(chunk));
+        if (scan.mask & (scan.mask - 1))
             return "Mixed";
-        p += length;
+        at = next;
     }
-    switch (mask) {
+    switch (bulk_eol_finish(&scan)) {
     case 0: return "No EOL";
-    case 1: return "LF";
-    case 2: return "CRLF";
-    case 4: return "CR";
+    case EOL_LF: return "LF";
+    case EOL_CRLF: return "CRLF";
+    case EOL_CR: return "CR";
     default: return "Mixed";
     }
 }
 
-/* Rewrite recognised separators as LF or CRLF without changing other text. */
-void convert_line_endings(GtkTextBuffer *buffer, gboolean crlf)
+/* Calculate the full output size before making a grouped undoable edit. */
+gboolean convert_line_endings(GtkTextBuffer *buffer, gboolean crlf, GError **error)
 {
     GtkTextIter start, end;
     gtk_text_buffer_get_bounds(buffer, &start, &end);
-    g_autofree char *text = gtk_text_buffer_get_text(buffer, &start, &end, TRUE);
-    g_autoptr(GString) result = g_string_new(NULL);
-    for (const char *p = text; *p;) {
-        int length;
-        if (read_line_ending(p, &length))
-            g_string_append(result, crlf ? "\r\n" : "\n");
-        else
-            g_string_append_c(result, *p);
-        p += length;
-    }
-    replace_range(buffer, &start, &end, result->str, FALSE);
+    g_autofree char *text = bulk_buffer_snapshot(&start, &end, TEXTFILE_LIMIT);
+    gsize result_size;
+    if (!text || !bulk_eol_size(text, strlen(text), crlf, TEXTFILE_LIMIT, &result_size))
+        return bulk_edit_error(error, "Line-ending conversion would exceed the 32 MiB decoded document limit.");
+    g_autofree char *result = g_malloc(result_size + 1);
+    bulk_eol_write(text, strlen(text), crlf, result);
+    replace_range(buffer, &start, &end, text, result, FALSE);
+    return TRUE;
 }
 
 /* Find the first non-indent character without moving past this line. */
@@ -201,10 +227,12 @@ static gboolean starts_with_marker(GtkTextIter start, const char *marker, GtkTex
 }
 
 /* Comment or uncomment the current line or the selected block as one undoable edit. */
-void toggle_line_comments(GtkTextBuffer *buffer, const char *marker)
+gboolean toggle_line_comments(GtkTextBuffer *buffer, const char *marker, GError **error)
 {
-    if (!marker || !*marker || strpbrk(marker, "\r\n"))
-        return;
+    if (!marker || !*marker || strlen(marker) > 4096 || !g_utf8_validate(marker, -1, NULL) || strpbrk(marker, "\r\n")) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "The language has an invalid or oversized line comment marker.");
+        return FALSE;
+    }
     GtkTextIter start, end;
     gboolean selected = gtk_text_buffer_get_selection_bounds(buffer, &start, &end);
     int first = gtk_text_iter_get_line(&start);
@@ -212,16 +240,32 @@ void toggle_line_comments(GtkTextBuffer *buffer, const char *marker)
     if (selected && last > first && gtk_text_iter_starts_line(&end))
         --last;
 
+    GtkTextIter range_start, range_end;
+    gtk_text_buffer_get_iter_at_line(buffer, &range_start, first);
+    gtk_text_buffer_get_iter_at_line(buffer, &range_end, last);
+    gtk_text_iter_forward_line(&range_end);
+    if ((guint)(last - first + 1) > BULK_EDIT_COUNT_LIMIT ||
+        !bulk_buffer_range_size(&range_start, &range_end, TEXTFILE_LIMIT, NULL))
+        return bulk_edit_error(error, "Line commenting is limited to 25,000 lines and 32 MiB of selected text. Use a smaller selection.");
+
     gboolean uncomment = TRUE;
+    gsize nonblank = 0;
     for (int line = first; line <= last; ++line) {
         gtk_text_buffer_get_iter_at_line(buffer, &start, line);
         after_indent(&start);
-        if (!gtk_text_iter_ends_line(&start) && !starts_with_marker(start, marker, &end)) {
-            uncomment = FALSE;
-            break;
+        if (!gtk_text_iter_ends_line(&start)) {
+            ++nonblank;
+            if (uncomment && !starts_with_marker(start, marker, &end))
+                uncomment = FALSE;
         }
     }
+    if (!nonblank)
+        return TRUE;
     gboolean marker_has_space = g_ascii_isspace(marker[strlen(marker) - 1]);
+    gsize size;
+    if (!uncomment && (!bulk_buffer_size(buffer, TEXTFILE_LIMIT, &size) ||
+        !bulk_growth_fits(size, nonblank, strlen(marker) + !marker_has_space, TEXTFILE_LIMIT)))
+        return bulk_edit_error(error, "Commenting would exceed the 32 MiB decoded document limit.");
     gtk_text_buffer_begin_user_action(buffer);
     for (int line = last; line >= first; --line) {
         gtk_text_buffer_get_iter_at_line(buffer, &start, line);
@@ -241,4 +285,5 @@ void toggle_line_comments(GtkTextBuffer *buffer, const char *marker)
         }
     }
     gtk_text_buffer_end_user_action(buffer);
+    return TRUE;
 }
