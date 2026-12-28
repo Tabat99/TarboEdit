@@ -21,4 +21,10 @@ void appearance_connect_scheme_picker(Editor *editor);
 /* Generate theme CSS without requiring a window; caller frees the result. */
 char *appearance_build_css(Preferences *preferences, gboolean dark);
 
+/* Generate per-document gutter and scrollbar CSS from the resolved scheme. */
+char *appearance_build_scheme_edges_css(GtkSourceStyleSchemeManager *manager,
+                                       GtkSourceStyleScheme *scheme,
+                                       const GdkRGBA *editor_background,
+                                       const GdkRGBA *editor_foreground);
+
 #endif

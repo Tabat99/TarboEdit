@@ -627,7 +627,7 @@ void spell_check_attach(Document *doc, GtkAdjustment *vertical)
     doc->spelling = sd;
     sd->doc = doc;
     sd->pack = default_pack(doc->editor);
-    sd->live = pref_bool(doc->editor, "Live", FALSE);
+    sd->live = pref_bool(doc->editor, "Live", TRUE);
     sd->popup_offset = -1;
     sd->ignored = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     sd->once = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
@@ -678,7 +678,7 @@ void spell_check_refresh(Editor *editor)
     g_simple_action_set_enabled(action(editor, "spell-personal"), sd != NULL);
     g_simple_action_set_enabled(action(editor, "spell-dictionary"), sd != NULL);
     g_simple_action_set_state(action(editor, "spell-live"),
-                             g_variant_new_boolean(installed && sd->live));
+                             g_variant_new_boolean(sd ? sd->live : pref_bool(editor, "Live", TRUE)));
     g_simple_action_set_state(action(editor, "spell-dictionary"),
                              g_variant_new_string(installed ? slot_id(state(sd->doc->editor), sd->pack) : ""));
     if (sd)
@@ -1069,7 +1069,7 @@ GMenu *spell_check_menu(Editor *editor)
     g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(master));
 
     g_autoptr(GSimpleAction) live = g_simple_action_new_stateful("spell-live", NULL,
-                                                               g_variant_new_boolean(FALSE));
+        g_variant_new_boolean(pref_bool(editor, "Live", TRUE)));
     g_signal_connect(live, "activate", G_CALLBACK(live_action), editor);
     g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(live));
     g_autoptr(GSimpleAction) dictionary = g_simple_action_new_stateful("spell-dictionary",

@@ -14,4 +14,5 @@ if [ "$#" -gt 0 ]; then
 fi
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+# Rebuild all targets to avoid stale objects and embedded resources.
+cmake --build build --clean-first

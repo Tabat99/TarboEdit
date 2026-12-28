@@ -501,26 +501,12 @@ void file_io_connect_notice(Document *doc)
     g_signal_connect(doc->file_notice, "response", G_CALLBACK(reload_file_notice), doc);
 }
 
-#define RECENT_FILE_LIMIT 10
-
-/* Build a bounded, newest-first list of unique recent file URIs. */
-static GPtrArray *recent_file_list(GKeyFile *preferences, const char *new_uri)
+/* Rebuild the Recent submenu using separate sections for the history and
+ * its clear command. Only actual file rows receive a right-click action. */
+static void refresh_recent_file_menu(Editor *editor)
 {
-    g_auto(GStrv) saved = g_key_file_get_string_list(preferences, "Files", "Recent", NULL, NULL);
-    GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
-    if (new_uri)
-        g_ptr_array_add(files, g_strdup(new_uri));
-    for (guint i = 0; saved && saved[i] && files->len < RECENT_FILE_LIMIT; ++i) {
-        if (*saved[i] && !g_ptr_array_find_with_equal_func(files, saved[i], g_str_equal, NULL))
-            g_ptr_array_add(files, g_strdup(saved[i]));
-    }
-    return files;
-}
-
-/* Rebuild the Recent submenu from file URIs and displayable names. */
-static void refresh_recent_file_menu(GMenu *menu, GPtrArray *files)
-{
-    g_menu_remove_all(menu);
+    g_autoptr(GPtrArray) files = preferences_recent_files(editor->preferences);
+    g_autoptr(GMenu) history = g_menu_new();
     for (guint i = 0; i < files->len; ++i) {
         const char *uri = files->pdata[i];
         g_autoptr(GFile) file = g_file_new_for_uri(uri);
@@ -529,24 +515,64 @@ static void refresh_recent_file_menu(GMenu *menu, GPtrArray *files)
         g_autofree char *label = g_strjoinv("__", parts);
         g_autoptr(GMenuItem) item = g_menu_item_new(label, NULL);
         g_menu_item_set_action_and_target(item, "win.open-recent", "s", uri);
-        g_menu_append_item(menu, item);
+        g_menu_item_set_attribute(item, "tarbo-context-action", "s", "win.remove-recent");
+        g_menu_item_set_attribute(item, "tarbo-context-label", "s", "Clear from history");
+        g_menu_append_item(history, item);
     }
     if (!files->len)
-        g_menu_append(menu, "No recent files", NULL);
+        g_menu_append(history, "No recent files", NULL);
+
+    g_autoptr(GMenu) commands = g_menu_new();
+    g_menu_append(commands, "Clear history", "win.clear-recent");
+    g_menu_remove_all(editor->recent_files);
+    g_menu_append_section(editor->recent_files, NULL, G_MENU_MODEL(history));
+    g_menu_append_section(editor->recent_files, NULL, G_MENU_MODEL(commands));
+    GAction *clear = g_action_map_lookup_action(G_ACTION_MAP(editor->window), "clear-recent");
+    g_simple_action_set_enabled(G_SIMPLE_ACTION(clear), files->len > 0);
 }
 
-/*
- * Put a successfully opened file at the top of the recent history and save
- * it.
- */
+/* Apply and persist the history change before rebuilding the menu. */
+static void change_recent_history(Editor *editor, PreferencesRecentOperation operation, const char *uri)
+{
+    g_autoptr(GError) error = NULL;
+    if (!preferences_update_recent(editor->preferences, operation, uri, &error)) {
+        editor_show_error(editor, "Could not save recent file history", error->message);
+        return;
+    }
+    refresh_recent_file_menu(editor);
+}
+
 static void remember_recent_file(Editor *editor, GFile *file)
 {
     g_autofree char *uri = g_file_get_uri(file);
-    g_autoptr(GPtrArray) files = recent_file_list(preferences_key_file(editor->preferences), uri);
-    g_key_file_set_string_list(preferences_key_file(editor->preferences), "Files", "Recent",
-                               (const char *const *)files->pdata, files->len);
-    refresh_recent_file_menu(editor->recent_files, files);
-    editor_save_preferences(editor);
+    change_recent_history(editor, PREFERENCES_RECENT_ADD, uri);
+}
+
+/* Right-click removal changes only the history list, without confirmation. */
+static void remove_recent_action(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action;
+    change_recent_history(data, PREFERENCES_RECENT_REMOVE, g_variant_get_string(parameter, NULL));
+}
+
+/* Clearing all history is deliberate and defaults to Cancel. */
+static void clear_recent_action(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action; (void)parameter;
+    Editor *editor = data;
+    GtkWidget *dialog = gtk_message_dialog_new(window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
+        GTK_BUTTONS_NONE, "Clear all recent file history?");
+    style_dialog(dialog);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+        "This removes all entries from the Recent menu. Your files and open tabs will not be deleted or changed.");
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL,
+                           "Clear history", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    if (response == GTK_RESPONSE_ACCEPT && editor->window)
+        change_recent_history(editor, PREFERENCES_RECENT_CLEAR, NULL);
 }
 
 /*
@@ -648,9 +674,11 @@ void file_io_choose_files(Editor *editor)
 void file_io_init_recent_menu(Editor *editor)
 {
     editor->recent_files = g_menu_new();
-    g_autoptr(GPtrArray) saved = recent_file_list(preferences_key_file(editor->preferences), NULL);
-    refresh_recent_file_menu(editor->recent_files, saved);
-    g_autoptr(GSimpleAction) recent_action = g_simple_action_new("open-recent", G_VARIANT_TYPE_STRING);
-    g_signal_connect(recent_action, "activate", G_CALLBACK(open_recent_action), editor);
-    g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(recent_action));
+    const GActionEntry actions[] = {
+        {.name = "open-recent", .activate = open_recent_action, .parameter_type = "s"},
+        {.name = "remove-recent", .activate = remove_recent_action, .parameter_type = "s"},
+        {.name = "clear-recent", .activate = clear_recent_action}
+    };
+    g_action_map_add_action_entries(G_ACTION_MAP(editor->window), actions, G_N_ELEMENTS(actions), editor);
+    refresh_recent_file_menu(editor);
 }

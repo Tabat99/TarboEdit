@@ -20,6 +20,17 @@ GKeyFile *preferences_key_file(Preferences *preferences);
 gboolean preferences_appearance_enabled(Preferences *preferences, const char *key,
                                         gboolean fallback);
 
+/* Recent files are URI strings only; never operate on the referenced files.
+ * Update the latest persisted list while holding the preferences lock. */
+typedef enum {
+    PREFERENCES_RECENT_ADD,
+    PREFERENCES_RECENT_REMOVE,
+    PREFERENCES_RECENT_CLEAR
+} PreferencesRecentOperation;
+GPtrArray *preferences_recent_files(Preferences *preferences);
+gboolean preferences_update_recent(Preferences *preferences, PreferencesRecentOperation operation,
+                                   const char *uri, GError **error);
+
 /* Merge changes with the latest shared settings and save under a process lock.
  * On failure, preserve the previous saved snapshot and return the error. */
 gboolean preferences_save(Preferences *preferences, GError **error);

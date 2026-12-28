@@ -232,8 +232,55 @@ static gboolean backup_corrupt_preferences(Preferences *preferences, const char 
     return TRUE;
 }
 
+#define RECENT_FILE_LIMIT 10
+
+/* A bounded, unique, newest-first list. Removing a URI preserves all other
+ * entries, and clearing the list needs no filesystem access to their targets. */
+static GPtrArray *recent_file_list(GKeyFile *keys, const char *prepend, const char *remove)
+{
+    g_auto(GStrv) saved = g_key_file_get_string_list(keys, "Files", "Recent", NULL, NULL);
+    GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
+    if (prepend && *prepend)
+        g_ptr_array_add(files, g_strdup(prepend));
+    for (guint i = 0; saved && saved[i] && files->len < RECENT_FILE_LIMIT; ++i) {
+        if (*saved[i] && g_strcmp0(saved[i], remove) != 0 &&
+            !g_ptr_array_find_with_equal_func(files, saved[i], g_str_equal, NULL))
+            g_ptr_array_add(files, g_strdup(saved[i]));
+    }
+    return files;
+}
+
+GPtrArray *preferences_recent_files(Preferences *preferences)
+{
+    return recent_file_list(preferences->current, NULL, NULL);
+}
+
+static void update_recent_list(GKeyFile *keys, PreferencesRecentOperation operation, const char *uri)
+{
+    g_autoptr(GPtrArray) files = operation == PREFERENCES_RECENT_CLEAR ?
+        g_ptr_array_new_with_free_func(g_free) :
+        recent_file_list(keys, operation == PREFERENCES_RECENT_ADD ? uri : NULL,
+                         operation == PREFERENCES_RECENT_REMOVE ? uri : NULL);
+    if (files->len)
+        g_key_file_set_string_list(keys, "Files", "Recent",
+                                   (const char *const *)files->pdata, files->len);
+    else
+        g_key_file_remove_key(keys, "Files", "Recent", NULL);
+}
+
+/* Sync just the recent key; keep unrelated local edits and their merge baseline. */
+static void sync_recent_list(GKeyFile *current, GKeyFile *latest)
+{
+    g_autofree char *value = g_key_file_get_value(latest, "Files", "Recent", NULL);
+    if (value)
+        g_key_file_set_value(current, "Files", "Recent", value);
+    else
+        g_key_file_remove_key(current, "Files", "Recent", NULL);
+}
+
 /* Merge preferences with the latest disk revision and retry on a concurrent save. */
-gboolean preferences_save(Preferences *preferences, GError **error)
+static gboolean save_preferences(Preferences *preferences, gboolean update_recent,
+                                 PreferencesRecentOperation operation, const char *uri, GError **error)
 {
     PreferencesLock lock = lock_preferences(preferences->lock_path, error);
     if (lock == INVALID_PREFERENCES_LOCK)
@@ -271,6 +318,8 @@ gboolean preferences_save(Preferences *preferences, GError **error)
             g_clear_error(&failure);
         }
         merge_preferences(latest, preferences->current, preferences->saved);
+        if (update_recent)
+            update_recent_list(latest, operation, uri);
         g_autofree char *data = g_key_file_to_data(latest, &length, NULL);
         if (length > PREFERENCES_LIMIT) {
             g_set_error_literal(&failure, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
@@ -279,6 +328,8 @@ gboolean preferences_save(Preferences *preferences, GError **error)
         }
         if (g_file_replace_contents(file, data, length, etag, FALSE, G_FILE_CREATE_PRIVATE,
                                     NULL, NULL, &failure)) {
+            if (update_recent)
+                sync_recent_list(preferences->current, latest);
             snapshot_preferences(preferences);
             unlock_preferences(lock);
             return TRUE;
@@ -292,4 +343,18 @@ gboolean preferences_save(Preferences *preferences, GError **error)
     else
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Could not save preferences.");
     return FALSE;
+}
+
+gboolean preferences_save(Preferences *preferences, GError **error)
+{
+    return save_preferences(preferences, FALSE, PREFERENCES_RECENT_CLEAR, NULL, error);
+}
+
+gboolean preferences_update_recent(Preferences *preferences, PreferencesRecentOperation operation,
+                                   const char *uri, GError **error)
+{
+    g_return_val_if_fail(operation == PREFERENCES_RECENT_CLEAR ||
+                         ((operation == PREFERENCES_RECENT_ADD || operation == PREFERENCES_RECENT_REMOVE) &&
+                          uri && *uri), FALSE);
+    return save_preferences(preferences, TRUE, operation, uri, error);
 }

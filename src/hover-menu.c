@@ -29,6 +29,8 @@ typedef struct {
     GtkWidget *widget;
     GMenuModel *submenu;
     char *action;
+    char *context_action;
+    char *context_label;
     GVariant *target;
 } MenuRow;
 
@@ -171,6 +173,42 @@ static void row_clicked(GtkButton *button, gpointer data)
     g_action_group_activate_action(G_ACTION_GROUP(actions), action, target);
 }
 
+/* A right-click action is opt-in via the menu model. Reuse the same child
+ * popover and pointer-leave handling as normal submenus, so its row can be
+ * reached without a second GTK menu grab or triggering the main command. */
+static gboolean open_row_context(GtkWidget *widget, MenuRow *row)
+{
+    if (!row->context_action || !row->context_label)
+        return FALSE;
+    MenuBranch *branch = row->branch;
+    cancel_timeout(&branch->owner->leave_timeout);
+    cancel_timeout(&branch->row_timeout);
+    close_branch(g_steal_pointer(&branch->child));
+    g_autoptr(GMenu) menu = g_menu_new();
+    g_autoptr(GMenuItem) item = g_menu_item_new(row->context_label, NULL);
+    g_menu_item_set_action_and_target_value(item, row->context_action, row->target);
+    g_menu_append_item(menu, item);
+    branch->child = open_branch(branch->owner, branch, widget, G_MENU_MODEL(menu));
+    return TRUE;
+}
+
+static gboolean row_button_pressed(GtkWidget *widget, GdkEventButton *event, gpointer data)
+{
+    if (!gdk_event_triggers_context_menu((GdkEvent *)event))
+        return GDK_EVENT_PROPAGATE;
+    return open_row_context(widget, data);
+}
+
+static gboolean row_keyboard_context(GtkWidget *widget, gpointer data)
+{
+    MenuRow *row = data;
+    if (!open_row_context(widget, row))
+        return FALSE;
+    if (row->branch->child->first_row)
+        gtk_widget_grab_focus(row->branch->child->first_row);
+    return TRUE;
+}
+
 /* Release the command target or submenu model owned by one button. */
 static void free_row(gpointer data)
 {
@@ -178,6 +216,8 @@ static void free_row(gpointer data)
     g_clear_object(&row->submenu);
     g_clear_pointer(&row->target, g_variant_unref);
     g_free(row->action);
+    g_free(row->context_action);
+    g_free(row->context_label);
     g_free(row);
 }
 
@@ -208,6 +248,8 @@ static void append_row(GtkBox *box, MenuBranch *branch, GMenuModel *model, int i
     row->branch = branch;
     row->submenu = g_menu_model_get_item_link(model, index, G_MENU_LINK_SUBMENU);
     row->target = g_menu_model_get_item_attribute_value(model, index, G_MENU_ATTRIBUTE_TARGET, NULL);
+    g_menu_model_get_item_attribute(model, index, "tarbo-context-action", "s", &row->context_action);
+    g_menu_model_get_item_attribute(model, index, "tarbo-context-label", "s", &row->context_label);
 
     GtkWidget *window = gtk_widget_get_toplevel(branch->owner->button);
     GAction *action = NULL;
@@ -236,6 +278,11 @@ static void append_row(GtkBox *box, MenuBranch *branch, GMenuModel *model, int i
     g_signal_connect(row->widget, "enter-notify-event", G_CALLBACK(row_enter), row);
     g_signal_connect(row->widget, "leave-notify-event", G_CALLBACK(row_leave), row);
     g_signal_connect(row->widget, "clicked", G_CALLBACK(row_clicked), row);
+    if (row->context_action && row->context_label) {
+        gtk_widget_add_events(row->widget, GDK_BUTTON_PRESS_MASK);
+        g_signal_connect(row->widget, "button-press-event", G_CALLBACK(row_button_pressed), row);
+        g_signal_connect(row->widget, "popup-menu", G_CALLBACK(row_keyboard_context), row);
+    }
 
     GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     GtkWidget *mark = gtk_label_new(checked ? (row->target ? "●" : "✓") : "");

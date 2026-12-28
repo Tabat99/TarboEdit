@@ -106,7 +106,7 @@ static gboolean uses_brace_folds(GtkSourceLanguage *language)
         return FALSE;
 
     const char *id = gtk_source_language_get_id(language);
-    const char *languages[] = {"c", "cpp", "objc", "c-sharp", "java", "rust", "go", "css", "json"};
+    const char *languages[] = {"c", "cpp", "objc", "c-sharp", "java", "rust", "go", "css", "json", "cupl", "beebasm"};
     for (guint i = 0; i < G_N_ELEMENTS(languages); ++i) {
         if (g_str_equal(id, languages[i]))
             return TRUE;
@@ -298,19 +298,8 @@ static void opening_clear(gpointer data)
 }
 
 /* Pair opening and closing markers and split a range at its middle markers. */
-static GArray *find_folds(GtkSourceBuffer *source)
+static GArray *find_marker_folds(GtkSourceBuffer *source)
 {
-    /* Avoid forcing highlighting on exceptionally long single lines. */
-    GtkTextIter line;
-    gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(source), &line);
-    do {
-        if (gtk_text_iter_get_chars_in_line(&line) > FOLD_LINE_CHAR_LIMIT)
-            return NULL;
-    } while (gtk_text_iter_forward_line(&line));
-    GtkSourceLanguage *language = gtk_source_buffer_get_language(source);
-    if (uses_brace_folds(language))
-        return find_brace_folds(source, language);
-
     const char *markers[] = {FOLD_START, FOLD_MIDDLE, FOLD_END};
     enum { START, MIDDLE, END };
     GtkTextIter cursor[G_N_ELEMENTS(markers)], first, end;
@@ -366,6 +355,36 @@ static GArray *find_folds(GtkSourceBuffer *source)
     if (folds->len > FOLD_RANGE_LIMIT)
         return NULL;
     g_array_sort(folds, fold_order);
+    return g_steal_pointer(&folds);
+}
+
+/* CUPL and BeebAsm support both brace blocks and lexer-marked directives. */
+static GArray *find_folds(GtkSourceBuffer *source)
+{
+    /* Avoid forcing highlighting on exceptionally long single lines. */
+    GtkTextIter line;
+    gtk_text_buffer_get_start_iter(GTK_TEXT_BUFFER(source), &line);
+    do {
+        if (gtk_text_iter_get_chars_in_line(&line) > FOLD_LINE_CHAR_LIMIT)
+            return NULL;
+    } while (gtk_text_iter_forward_line(&line));
+
+    GtkSourceLanguage *language = gtk_source_buffer_get_language(source);
+    if (!uses_brace_folds(language))
+        return find_marker_folds(source);
+
+    g_autoptr(GArray) folds = find_brace_folds(source, language);
+    if (!folds)
+        return NULL;
+    if (g_str_equal(gtk_source_language_get_id(language), "cupl") ||
+        g_str_equal(gtk_source_language_get_id(language), "beebasm")) {
+        g_autoptr(GArray) directives = find_marker_folds(source);
+        if (!directives || directives->len > FOLD_RANGE_LIMIT - folds->len)
+            return NULL;
+        if (directives->len)
+            g_array_append_vals(folds, directives->data, directives->len);
+        g_array_sort(folds, fold_order);
+    }
     return g_steal_pointer(&folds);
 }
 

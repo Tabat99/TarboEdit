@@ -204,27 +204,108 @@ void apply_editor_font(Document *doc)
         gtk_style_context_remove_class(style, "tarbo-mode7");
 }
 
-/* Use the document background in the right gutter and scroll area. */
+/* Read a resolved scheme colour, including colours inherited from a parent. */
+static gboolean scheme_colour(GtkSourceStyleScheme *scheme, const char *style_name,
+                              const char *property, GdkRGBA *colour)
+{
+    GtkSourceStyle *style = scheme ? gtk_source_style_scheme_get_style(scheme, style_name) : NULL;
+    if (!style)
+        return FALSE;
+
+    g_autofree char *value = NULL;
+    g_autofree char *flag = g_strconcat(property, "-set", NULL);
+    gboolean is_set = FALSE;
+    g_object_get(style, property, &value, flag, &is_set, NULL);
+    GdkRGBA parsed;
+    if (!is_set || !value || !gdk_rgba_parse(&parsed, value))
+        return FALSE;
+    *colour = parsed;
+    return TRUE;
+}
+
+/* Generated profiles only customise syntax colours. Their editor chrome
+ * follows the base palette, but GtkSourceView can cache a missing style
+ * when it resolves a multi-level scheme hierarchy. Resolve these known
+ * parents explicitly, instead of relying on the profile's cached lookup. */
+static const char *generated_appearance_id(GtkSourceStyleScheme *scheme)
+{
+    if (!scheme)
+        return NULL;
+    const char *id = gtk_source_style_scheme_get_id(scheme);
+    if (g_str_equal(id, APPEARANCE_DARK) ||
+        (g_str_has_prefix(id, PROFILE_PREFIX) && g_str_has_suffix(id, "-dark")))
+        return APPEARANCE_DARK;
+    if (g_str_equal(id, APPEARANCE_LIGHT) ||
+        (g_str_has_prefix(id, PROFILE_PREFIX) && g_str_has_suffix(id, "-light")))
+        return APPEARANCE_LIGHT;
+    return NULL;
+}
+
+/* Explicitly apply the effective gutter palette, including the base colours
+ * of generated custom profiles. This also keeps GTK theme fallbacks from
+ * supplying a light gutter for an otherwise dark editor. */
+char *appearance_build_scheme_edges_css(GtkSourceStyleSchemeManager *manager,
+                                       GtkSourceStyleScheme *scheme,
+                                       const GdkRGBA *editor_background,
+                                       const GdkRGBA *editor_foreground)
+{
+    const char *appearance_id = generated_appearance_id(scheme);
+    if (appearance_id && manager) {
+        GtkSourceStyleScheme *base = gtk_source_style_scheme_manager_get_scheme(
+            manager, g_str_equal(appearance_id, APPEARANCE_DARK) ? "tarbo-dark-grey" : "classic");
+        if (base)
+            scheme = base;
+    }
+    GdkRGBA gutter_bg = *editor_background, gutter_fg = *editor_foreground;
+    scheme_colour(scheme, "line-numbers", "background", &gutter_bg);
+    scheme_colour(scheme, "line-numbers", "foreground", &gutter_fg);
+    GdkRGBA current_bg = gutter_bg, current_fg = gutter_fg;
+    scheme_colour(scheme, "current-line-number", "background", &current_bg);
+    scheme_colour(scheme, "current-line-number", "foreground", &current_fg);
+
+    g_autofree char *background = gdk_rgba_to_string(editor_background);
+    g_autofree char *gutter_background = gdk_rgba_to_string(&gutter_bg);
+    g_autofree char *gutter_foreground = gdk_rgba_to_string(&gutter_fg);
+    g_autofree char *current_background = gdk_rgba_to_string(&current_bg);
+    g_autofree char *current_foreground = gdk_rgba_to_string(&current_fg);
+    return g_strdup_printf(
+        "textview.tarbo-document border.right, scrolledwindow.tarbo-document-scroll,"
+        "scrollbar, scrollbar trough {"
+        "background-image: none; background-color: %s; border-color: %s; }"
+        "textview.tarbo-document border.left, textview.tarbo-document .left {"
+        "background-image: none; background-color: %s; color: %s; border-color: %s; }"
+        "textview.tarbo-document border.left.current-line-number,"
+        "textview.tarbo-document border.left .current-line-number,"
+        "textview.tarbo-document .current-line-number {"
+        "background-image: none; background-color: %s; color: %s; }",
+        background, background, gutter_background, gutter_foreground, gutter_background,
+        current_background, current_foreground);
+}
+
+/* Apply the active scheme to both gutters and the scroll area. */
 static void apply_scheme_edges(Document *doc, GtkSourceStyleScheme *scheme)
 {
-    GtkSourceStyle *style = scheme ? gtk_source_style_scheme_get_style(scheme, "text") : NULL;
-    g_autofree char *background = NULL;
-    gboolean background_set = FALSE;
-    if (style)
-        g_object_get(style, "background", &background, "background-set", &background_set, NULL);
-    GdkRGBA colour;
-    if ((!background_set || !background || !gdk_rgba_parse(&colour, background)) &&
-        !gtk_style_context_lookup_color(gtk_widget_get_style_context(GTK_WIDGET(doc->view)),
-                                        "theme_base_color", &colour)) {
+    GtkStyleContext *context = gtk_widget_get_style_context(GTK_WIDGET(doc->view));
+    GdkRGBA background, foreground;
+    GtkSourceStyleScheme *text_scheme = scheme;
+    const char *appearance_id = generated_appearance_id(scheme);
+    if (appearance_id) {
+        GtkSourceStyleScheme *parent = gtk_source_style_scheme_manager_get_scheme(
+            doc->editor->schemes, appearance_id);
+        if (parent)
+            text_scheme = parent;
+    }
+    if (!scheme_colour(text_scheme, "text", "background", &background) &&
+        !gtk_style_context_lookup_color(context, "theme_base_color", &background)) {
         gtk_css_provider_load_from_data(doc->scheme_css, "", -1, NULL);
         return;
     }
 
-    g_autofree char *value = gdk_rgba_to_string(&colour);
-    g_autofree char *css = g_strdup_printf(
-        "textview.tarbo-document border.right, scrolledwindow.tarbo-document-scroll,"
-        "scrollbar, scrollbar trough {"
-        "background-image: none; background-color: %s; border-color: %s; }", value, value);
+    if (!scheme_colour(text_scheme, "text", "foreground", &foreground))
+        gtk_style_context_get_color(context, gtk_style_context_get_state(context), &foreground);
+
+    g_autofree char *css = appearance_build_scheme_edges_css(doc->editor->schemes, scheme,
+                                                                  &background, &foreground);
     gtk_css_provider_load_from_data(doc->scheme_css, css, -1, NULL);
 }
 
@@ -632,7 +713,7 @@ static const struct {
     const char *name, *label, *key;
     gboolean fallback;
 } view_toggles[] = {
-    {"custom-header", "Use Custom Header Colours", "CustomHeader", FALSE},
+    {"custom-header", "Use Custom Title Bar Colours", "CustomHeader", FALSE},
     {"show-editor-outline", "Show Editor Outline", "EditorOutline", TRUE},
     {"show-toolbar", "Show Toolbar", "Toolbar", TRUE},
     {"show-status", "Show Status Bar", "Status", TRUE},
@@ -715,7 +796,7 @@ static void choose_header_colour(GSimpleAction *action, GVariant *parameter, gpo
     Editor *editor = data;
     const char *key = g_variant_get_string(parameter, NULL);
     gboolean background = g_str_equal(key, "HeaderBackground");
-    const char *title = background ? "Header Background" : "Header Text and Icons";
+    const char *title = background ? "Title Bar Background" : "Title Bar Text and Icons";
     GtkWidget *dialog = gtk_color_chooser_dialog_new(title, window(editor));
     style_dialog(dialog);
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
@@ -1016,8 +1097,8 @@ GMenu *build_view_menu(Editor *editor)
     g_signal_connect(colour, "activate", G_CALLBACK(choose_header_colour), editor);
     g_simple_action_set_enabled(colour, preference_enabled(editor, "CustomHeader", FALSE));
     g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(colour));
-    add_view_choice(header, "Header Background…", "win.header-colour", "HeaderBackground");
-    add_view_choice(header, "Header Text and Icons…", "win.header-colour", "HeaderForeground");
+    add_view_choice(header, "Title Bar Background…", "win.header-colour", "HeaderBackground");
+    add_view_choice(header, "Title Bar Text and Icons…", "win.header-colour", "HeaderForeground");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(header));
     g_menu_append_section(menu, NULL, G_MENU_MODEL(visibility));
     return menu;

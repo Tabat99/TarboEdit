@@ -53,6 +53,12 @@ add_custom_command(OUTPUT "${resources}"
         --target "${resources}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources.xml"
     DEPENDS assets/resources.xml assets/cat.png assets/mode7-smooth.ttf License.txt packaging/tarboedit.svg
         assets/Mode7.txt ${additional_licensing_files} ${bundled_dictionary_files}
+        assets/language-specs/cupl.lang
+        assets/language-specs/asm65-common.lang assets/language-specs/ca65.lang assets/language-specs/beebasm.lang assets/language-specs/asm6502caed.lang
+        assets/language-specs/m68k.lang
+        assets/language-specs/z80.lang
+        assets/language-specs/asm65c02caed.lang assets/language-specs/asm65816caed.lang
+        assets/language-specs/turbo-pascal.lang
         assets/styles/dark-grey.xml assets/styles/black-white.xml
         assets/styles/green-mono.xml assets/styles/amber-mono.xml
     VERBATIM)
@@ -144,6 +150,11 @@ if(TARBOEDIT_BUILD_TESTS)
     add_executable(tarboedit-test-dictionary-manager tests/test-dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c src/spell-dictionary.c src/bounded-file.c)
     target_link_libraries(tarboedit-test-dictionary-manager PRIVATE PkgConfig::LIBARCHIVE)
     add_executable(tarboedit-test-spell-dictionary tests/test-spell-dictionary.c src/spell-dictionary.c src/bounded-file.c)
+    add_executable(tarboedit-test-cupl-language tests/test-cupl-language.c)
+    add_executable(tarboedit-test-asm65-language tests/test-asm65-language.c)
+    add_executable(tarboedit-test-m68k-language tests/test-m68k-language.c)
+    add_executable(tarboedit-test-z80-language tests/test-z80-language.c)
+    add_executable(tarboedit-test-turbo-pascal-language tests/test-turbo-pascal-language.c)
     if(TARBOEDIT_ENABLE_SPELL_CHECK AND HUNSPELL_FOUND)
         target_link_libraries(tarboedit-test-dictionary-manager PRIVATE PkgConfig::HUNSPELL)
         target_compile_definitions(tarboedit-test-dictionary-manager PRIVATE TARBOEDIT_HAVE_HUNSPELL)
@@ -169,7 +180,7 @@ if(TARBOEDIT_BUILD_TESTS)
         target_link_libraries(tarboedit-test-appearance PRIVATE PkgConfig::FONTCONFIG)
     endif()
     foreach(test_target
-            tarboedit-test-spell-dictionary tarboedit-test-dictionary-manager
+            tarboedit-test-spell-dictionary tarboedit-test-dictionary-manager tarboedit-test-cupl-language tarboedit-test-asm65-language tarboedit-test-m68k-language tarboedit-test-z80-language tarboedit-test-turbo-pascal-language
             tarboedit-test-command-process tarboedit-test-bounded-file tarboedit-test-tab-layout tarboedit-test-session-storage
             tarboedit-test-textfile tarboedit-test-search tarboedit-test-profile-safety tarboedit-test-folding-limits tarboedit-test-bulk-edit tarboedit-test-line-ops
             tarboedit-test-preferences tarboedit-test-appearance)
@@ -183,6 +194,21 @@ if(TARBOEDIT_BUILD_TESTS)
     add_test(NAME dictionary-manager COMMAND tarboedit-test-dictionary-manager)
     set_tests_properties(dictionary-manager PROPERTIES TIMEOUT 30
         ENVIRONMENT "TARBOEDIT_TEST_DICTIONARY_DIR=${CMAKE_CURRENT_SOURCE_DIR}/dictionaries")
+    add_test(NAME cupl-language COMMAND tarboedit-test-cupl-language)
+    set_tests_properties(cupl-language PROPERTIES TIMEOUT 20
+        ENVIRONMENT "TARBOEDIT_TEST_LANGUAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/language-specs")
+    add_test(NAME asm65-language COMMAND tarboedit-test-asm65-language)
+    set_tests_properties(asm65-language PROPERTIES TIMEOUT 20
+        ENVIRONMENT "TARBOEDIT_TEST_LANGUAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/language-specs")
+    add_test(NAME m68k-language COMMAND tarboedit-test-m68k-language)
+    set_tests_properties(m68k-language PROPERTIES TIMEOUT 20
+        ENVIRONMENT "TARBOEDIT_TEST_LANGUAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/language-specs")
+    add_test(NAME z80-language COMMAND tarboedit-test-z80-language)
+    set_tests_properties(z80-language PROPERTIES TIMEOUT 20
+        ENVIRONMENT "TARBOEDIT_TEST_LANGUAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/language-specs")
+    add_test(NAME turbo-pascal-language COMMAND tarboedit-test-turbo-pascal-language)
+    set_tests_properties(turbo-pascal-language PROPERTIES TIMEOUT 20
+        ENVIRONMENT "TARBOEDIT_TEST_LANGUAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/language-specs")
     add_test(NAME spell-dictionary COMMAND tarboedit-test-spell-dictionary)
     set_tests_properties(spell-dictionary PROPERTIES TIMEOUT 20)
     add_test(NAME command-process COMMAND tarboedit-test-command-process)

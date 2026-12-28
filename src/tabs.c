@@ -439,9 +439,11 @@ Document *editor_new_document(Editor *editor)
     GtkWidget *edge_widgets[] = {view, scroll,
         gtk_scrolled_window_get_vscrollbar(GTK_SCROLLED_WINDOW(scroll)),
         gtk_scrolled_window_get_hscrollbar(GTK_SCROLLED_WINDOW(scroll))};
+    /* The resolved per-document colours take precedence over toolkit theme
+     * defaults, while still allowing GTK user styles to override them. */
     for (guint i = 0; i < G_N_ELEMENTS(edge_widgets); ++i)
         gtk_style_context_add_provider(gtk_widget_get_style_context(edge_widgets[i]),
-            GTK_STYLE_PROVIDER(doc->scheme_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+            GTK_STYLE_PROVIDER(doc->scheme_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     gtk_container_add(GTK_CONTAINER(scroll), view);
     gtk_box_pack_start(GTK_BOX(doc->page), scroll, TRUE, TRUE, 0);
     spell_check_attach(doc, gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)));

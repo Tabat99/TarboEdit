@@ -158,6 +158,30 @@ static void choose_language_action(GSimpleAction *action, GVariant *parameter, g
         select_language(doc, id);
 }
 
+/* GtkSourceView reads language files from disk. Materialise the embedded
+ * definitions into the private, automatically cleaned profile directory. */
+static void write_bundled_languages(const char *directory)
+{
+    const char *names[] = {"cupl.lang", "asm65-common.lang", "ca65.lang",
+                           "beebasm.lang", "asm6502caed.lang", "asm65c02caed.lang",
+                           "asm65816caed.lang", "m68k.lang", "z80.lang", "turbo-pascal.lang"};
+    for (guint i = 0; i < G_N_ELEMENTS(names); ++i) {
+        g_autofree char *resource = g_strconcat(
+            "/org/tarboedit/TarboEdit/language-specs/", names[i], NULL);
+        g_autoptr(GError) error = NULL;
+        g_autoptr(GBytes) bytes = g_resources_lookup_data(resource, G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
+        if (bytes) {
+            g_autofree char *path = g_build_filename(directory, names[i], NULL);
+            gsize size;
+            const char *xml = g_bytes_get_data(bytes, &size);
+            if (g_file_set_contents(path, xml, size, &error))
+                continue;
+        }
+        g_warning("Could not load bundled language %s: %s", names[i],
+                  error ? error->message : "Unknown error");
+    }
+}
+
 /*
  * Regenerate custom profiles, rebuild the language manager, and refresh open
  * tabs.
@@ -166,6 +190,7 @@ static void reload_profiles(Editor *editor)
 {
     if (editor->generated_profiles) {
         profile_generate_all(editor->config_dir, editor->generated_profiles);
+        write_bundled_languages(editor->generated_profiles);
         appearance_prepare_schemes(editor);
     }
     g_clear_object(&editor->languages);
