@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Turbo Pascal 7 / Borland Pascal-era syntax, independent of Delphi extensions. -->
+<language id="turbo-pascal" name="Turbo Pascal" version="2.0" section="Source">
+  <metadata>
+    <property name="globs">*.tpas;*.TPAS</property>
+    <property name="block-comment-start">{</property>
+    <property name="block-comment-end">}</property>
+    <property name="tarbo-foldable">true</property>
+  </metadata>
+  <styles>
+    <style id="keyword" name="Keyword" map-to="def:keyword"/>
+    <style id="type" name="Type" map-to="def:type"/>
+    <style id="builtin" name="Builtin" map-to="def:builtin"/>
+    <style id="directive" name="Directive" map-to="def:preprocessor"/>
+    <style id="constant" name="Constant" map-to="def:constant"/>
+    <style id="number" name="Number" map-to="def:number"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="operator" name="Operator" map-to="def:operator"/>
+    <style id="asm-instruction" name="Asm Instruction" map-to="def:keyword"/>
+    <style id="asm-register" name="Asm Register" map-to="def:type"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="conditional-start" style-ref="directive" class="pascal-directive tarbo-fold-start tarbo-fold-rule-tp-conditional">
+      <match>(?:\{\$[ \t]*(?:IFDEF|IFNDEF|IFOPT)\b[^}\r\n]*\}|\(\*\$[ \t]*(?:IFDEF|IFNDEF|IFOPT)\b[^\r\n]*?\*\))</match>
+    </context>
+    <context id="conditional-middle" style-ref="directive" class="pascal-directive tarbo-fold-middle tarbo-fold-rule-tp-conditional">
+      <match>(?:\{\$[ \t]*(?:ELSE)\b[^}\r\n]*\}|\(\*\$[ \t]*(?:ELSE)\b[^\r\n]*?\*\))</match>
+    </context>
+    <context id="conditional-end" style-ref="directive" class="pascal-directive tarbo-fold-end tarbo-fold-rule-tp-conditional">
+      <match>(?:\{\$[ \t]*(?:ENDIF)\b[^}\r\n]*\}|\(\*\$[ \t]*(?:ENDIF)\b[^\r\n]*?\*\))</match>
+    </context>
+    <context id="compiler-directive" style-ref="directive" class="pascal-directive">
+      <match>(?:\{\$[^}\r\n]*\}|\(\*\$[^\r\n]*?\*\))</match>
+    </context>
+    <context id="comment" style-ref="comment" class="comment" class-disabled="no-spell-check">
+      <start>\{|\(\*</start>
+      <end>\}|\*\)</end>
+      <include>
+        <context sub-pattern="0" where="start" class="tarbo-fold-start tarbo-fold-rule-tp-comment"/>
+        <context sub-pattern="0" where="end" class="tarbo-fold-end tarbo-fold-rule-tp-comment"/>
+        <context ref="def:in-comment"/>
+      </include>
+    </context>
+    <context id="string" style-ref="string" class="string" class-disabled="no-spell-check">
+      <match>'(?:''|[^'\r\n])*(?:'|$)</match>
+    </context>
+    <context id="character-code" style-ref="string" class="string">
+      <match>#(?:\$[0-9a-f]+|[0-9]+)(?!\w)</match>
+    </context>
+    <context id="number" style-ref="number" class="pascal-number">
+      <match>(?&lt;![\w#$])(?:\$[0-9a-f]+|[0-9]+(?:\.(?!\.)[0-9]+)?(?:e[+-]?[0-9]+)?)(?!\w)</match>
+    </context>
+    <context id="keyword" style-ref="keyword" class="pascal-keyword">
+      <match>\b(?:AND|ARRAY|ASM|BEGIN|CASE|CONST|CONSTRUCTOR|DESTRUCTOR|DIV|DO|DOWNTO|ELSE|FILE|FOR|FUNCTION|GOTO|IF|IMPLEMENTATION|IN|INLINE|INTERFACE|LABEL|MOD|NIL|NOT|OBJECT|OF|OR|PACKED|PROCEDURE|PROGRAM|RECORD|REPEAT|SET|SHL|SHR|STRING|THEN|TO|TYPE|UNIT|UNTIL|USES|VAR|WHILE|WITH|XOR)\b</match>
+    </context>
+    <context id="standard-directive" style-ref="directive" class="pascal-directive">
+      <match>\b(?:ABSOLUTE|ASSEMBLER|EXTERNAL|FAR|FORWARD|INTERRUPT|NEAR|PRIVATE|PUBLIC|VIRTUAL)\b</match>
+    </context>
+    <context id="type" style-ref="type" class="pascal-type">
+      <match>\b(?:BOOLEAN|BYTE|CHAR|COMP|DOUBLE|EXTENDED|INTEGER|LONGINT|POINTER|REAL|SHORTINT|SINGLE|TEXT|WORD|STRING)\b</match>
+    </context>
+    <context id="constant" style-ref="constant" class="pascal-constant">
+      <match>\b(?:TRUE|FALSE|NIL|MAXINT|MAXLONGINT)\b</match>
+    </context>
+    <context id="builtin" style-ref="builtin" class="pascal-builtin">
+      <match>\b(?:ABS|ADDR|APPEND|ARCTAN|ASSIGN|BLOCKREAD|BLOCKWRITE|CHDIR|CHR|CLOSE|CONCAT|COS|DEC|DELETE|DISPOSE|EOF|EOLN|ERASE|EXIT|EXP|FILEPOS|FILESIZE|FILLCHAR|FLUSH|FRAC|FREEMEM|GETDIR|GETMEM|HALT|HI|INC|INSERT|INT|IORESULT|LENGTH|LN|LO|MARK|MAXAVAIL|MEMAVAIL|MKDIR|MOVE|NEW|ODD|OFS|ORD|PARAMCOUNT|PARAMSTR|PI|POS|PRED|PTR|RANDOM|RANDOMIZE|READ|READLN|RELEASE|RENAME|RESET|REWRITE|RMDIR|ROUND|RUNERROR|SEEK|SEEKEOF|SEEKEOLN|SEG|SETTEXTBUF|SIN|SIZEOF|SQR|SQRT|STR|SUCC|SWAP|TRUNC|TRUNCATE|UPCASE|VAL|WRITE|WRITELN)\b</match>
+    </context>
+    <context id="operator" style-ref="operator" class="pascal-operator">
+      <match>:=|\.\.|&lt;&gt;|&lt;=|&gt;=|[+*/&lt;&gt;=@^:,.();\[\]-]</match>
+    </context>
+    <context id="record-block">
+      <start>\b(?:RECORD|OBJECT)\b</start>
+      <end>\bEND\b</end>
+      <include>
+        <context sub-pattern="0" where="start" style-ref="keyword" class="pascal-keyword tarbo-fold-start tarbo-fold-rule-tp-end"/>
+        <context sub-pattern="0" where="end" style-ref="keyword" class="pascal-keyword tarbo-fold-end tarbo-fold-rule-tp-end"/>
+        <context ref="conditional-start"/>
+        <context ref="conditional-middle"/>
+        <context ref="conditional-end"/>
+        <context ref="compiler-directive"/>
+        <context ref="comment"/>
+        <context ref="string"/>
+        <context ref="character-code"/>
+        <context ref="number"/>
+        <context ref="record-block"/>
+        <context ref="type"/>
+        <context ref="constant"/>
+        <context ref="keyword"/>
+        <context ref="standard-directive"/>
+        <context ref="builtin"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+    <context id="asm-instruction" style-ref="asm-instruction" class="asm-instruction">
+      <match>\b(?:AAA|AAD|AAM|AAS|ADC|ADD|AND|ARPL|BOUND|BSF|BSR|BSWAP|BT|BTC|BTR|BTS|CALL|CBW|CDQ|CLC|CLD|CLI|CLTS|CMC|CMP|CMPS|CMPSB|CMPSD|CMPSW|CWD|CWDE|DAA|DAS|DEC|DIV|ENTER|HLT|IDIV|IMUL|IN|INC|INS|INSB|INSD|INSW|INT|INTO|IRET|IRETD|JA|JAE|JB|JBE|JC|JCXZ|JE|JECXZ|JG|JGE|JL|JLE|JMP|JNA|JNAE|JNB|JNBE|JNC|JNE|JNG|JNGE|JNL|JNLE|JNO|JNP|JNS|JNZ|JO|JP|JPE|JPO|JS|JZ|LAHF|LAR|LDS|LEA|LEAVE|LES|LFS|LGDT|LGS|LIDT|LLDT|LMSW|LOCK|LODS|LODSB|LODSD|LODSW|LOOP|LOOPE|LOOPNE|LOOPNZ|LOOPZ|LSL|LSS|LTR|MOV|MOVS|MOVSB|MOVSD|MOVSW|MOVSX|MOVZX|MUL|NEG|NOP|NOT|OR|OUT|OUTS|OUTSB|OUTSD|OUTSW|POP|POPA|POPAD|POPF|POPFD|PUSH|PUSHA|PUSHAD|PUSHF|PUSHFD|RCL|RCR|REP|REPE|REPNE|REPNZ|REPZ|RET|RETF|RETN|ROL|ROR|SAHF|SAL|SAR|SBB|SCAS|SCASB|SCASD|SCASW|SETA|SETAE|SETB|SETBE|SETC|SETE|SETG|SETGE|SETL|SETLE|SETNE|SETNO|SETNP|SETNS|SETNZ|SETO|SETP|SETS|SETZ|SGDT|SHL|SHLD|SHR|SHRD|SIDT|SLDT|SMSW|STC|STD|STI|STOS|STOSB|STOSD|STOSW|STR|SUB|TEST|VERR|VERW|WAIT|XCHG|XLAT|XOR|FABS|FADD|FADDP|FCHS|FCOM|FCOMP|FCOMPP|FDIV|FDIVP|FDIVR|FILD|FINIT|FIST|FISTP|FLD|FLD1|FLDZ|FMUL|FMULP|FST|FSTP|FSUB|FSUBP|FSUBR|FXCH|FSQRT)\b</match>
+    </context>
+    <context id="asm-register" style-ref="asm-register" class="asm-register">
+      <match>\b(?:[ABCD][HLX]|[SD]I|[BS]P|[CDEFS]S|E(?:[ABCD]X|[SD]I|[BS]P)|ST|IP|EIP|FLAGS|EFLAGS)\b</match>
+    </context>
+    <context id="asm-number" style-ref="number" class="pascal-number">
+      <match>(?&lt;!\w)(?:[0-9][0-9a-f]*h|[01]+b|[0-7]+[oq])(?!\w)</match>
+    </context>
+    <context id="asm-qualifier" style-ref="type" class="pascal-type">
+      <match>\b(?:BYTE|WORD|DWORD|QWORD|TBYTE|PTR|OFFSET|SEG|SHORT|NEAR|FAR)\b</match>
+    </context>
+    <context id="asm-block">
+      <start>\bASM\b</start>
+      <end>\bEND\b</end>
+      <include>
+        <context sub-pattern="0" where="start" style-ref="keyword" class="pascal-keyword tarbo-fold-start tarbo-fold-rule-tp-end"/>
+        <context sub-pattern="0" where="end" style-ref="keyword" class="pascal-keyword tarbo-fold-end tarbo-fold-rule-tp-end"/>
+        <context ref="conditional-start"/>
+        <context ref="conditional-middle"/>
+        <context ref="conditional-end"/>
+        <context ref="compiler-directive"/>
+        <context ref="comment"/>
+        <context ref="string"/>
+        <context ref="character-code"/>
+        <context ref="asm-number"/>
+        <context ref="number"/>
+        <context ref="asm-instruction"/>
+        <context ref="asm-register"/>
+        <context ref="asm-qualifier"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+    <context id="end-block-start" style-ref="keyword" class="pascal-keyword tarbo-fold-start tarbo-fold-rule-tp-end">
+      <match>\b(?:BEGIN|CASE)\b</match>
+    </context>
+    <context id="end-block-end" style-ref="keyword" class="pascal-keyword tarbo-fold-end tarbo-fold-rule-tp-end">
+      <match>\b(?:END)\b</match>
+    </context>
+    <context id="repeat-start" style-ref="keyword" class="pascal-keyword tarbo-fold-start tarbo-fold-rule-tp-repeat">
+      <match>\b(?:REPEAT)\b</match>
+    </context>
+    <context id="repeat-end" style-ref="keyword" class="pascal-keyword tarbo-fold-end tarbo-fold-rule-tp-repeat">
+      <match>\b(?:UNTIL)\b</match>
+    </context>
+    <context id="turbo-pascal" class="no-spell-check">
+      <include>
+        <context ref="conditional-start"/>
+        <context ref="conditional-middle"/>
+        <context ref="conditional-end"/>
+        <context ref="compiler-directive"/>
+        <context ref="comment"/>
+        <context ref="string"/>
+        <context ref="character-code"/>
+        <context ref="number"/>
+        <context ref="record-block"/>
+        <context ref="asm-block"/>
+        <context ref="end-block-start"/>
+        <context ref="end-block-end"/>
+        <context ref="repeat-start"/>
+        <context ref="repeat-end"/>
+        <context ref="type"/>
+        <context ref="constant"/>
+        <context ref="keyword"/>
+        <context ref="standard-directive"/>
+        <context ref="builtin"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+  </definitions>
+</language>

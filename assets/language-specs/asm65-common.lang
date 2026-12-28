@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Shared instruction groups and lexical contexts for TarboEdit assembler definitions. -->
+<language id="asm65-common" name="Shared 65xx assembler syntax" version="2.0" section="Source" hidden="true">
+  <styles>
+    <style id="instruction" name="Instruction" map-to="def:keyword"/>
+    <style id="extended-instruction" name="Extended instruction" map-to="def:keyword"/>
+    <style id="undocumented-instruction" name="Undocumented instruction" map-to="def:warning"/>
+    <style id="directive" name="Directive" map-to="def:preprocessor"/>
+    <style id="data" name="Data" map-to="def:type"/>
+    <style id="label" name="Label" map-to="def:special-char"/>
+    <style id="register" name="Register" map-to="def:type"/>
+    <style id="number" name="Number" map-to="def:number"/>
+    <style id="operator" name="Operator" map-to="def:operator"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="function" name="Function" map-to="def:builtin"/>
+    <style id="constant" name="Constant" map-to="def:constant"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="nmos" style-ref="instruction" class="asm-instruction">
+      <match>(?&lt;![\w.@$])(?:ADC|AND|ASL|BCC|BCS|BEQ|BIT|BMI|BNE|BPL|BRK|BVC|BVS|CLC|CLD|CLI|CLV|CMP|CPX|CPY|DEC|DEX|DEY|EOR|INC|INX|INY|JMP|JSR|LDA|LDX|LDY|LSR|NOP|ORA|PHA|PHP|PLA|PLP|ROL|ROR|RTI|RTS|SBC|SEC|SED|SEI|STA|STX|STY|TAX|TAY|TSX|TXA|TXS|TYA)(?![\w$])</match>
+    </context>
+    <context id="cmos" style-ref="extended-instruction" class="asm-instruction">
+      <match>(?&lt;![\w.@$])(?:BRA|PHX|PHY|PLX|PLY|STZ|TRB|TSB)(?![\w$])</match>
+    </context>
+    <context id="rockwell" style-ref="extended-instruction" class="asm-instruction">
+      <match>(?&lt;![\w.@$])(?:BBR0|BBR1|BBR2|BBR3|BBR4|BBR5|BBR6|BBR7|BBS0|BBS1|BBS2|BBS3|BBS4|BBS5|BBS6|BBS7|RMB0|RMB1|RMB2|RMB3|RMB4|RMB5|RMB6|RMB7|SMB0|SMB1|SMB2|SMB3|SMB4|SMB5|SMB6|SMB7)(?![\w$])</match>
+    </context>
+    <context id="wdc" style-ref="extended-instruction" class="asm-instruction">
+      <match>(?&lt;![\w.@$])(?:STP|WAI)(?![\w$])</match>
+    </context>
+    <context id="65816" style-ref="extended-instruction" class="asm-instruction">
+      <match>(?&lt;![\w.@$])(?:BRL|COP|JML|JSL|MVN|MVP|PEA|PEI|PER|PHB|PHD|PHK|PLB|PLD|REP|RTL|SEP|TCD|TCS|TDC|TSC|TXY|TYX|WDM|XBA|XCE)(?![\w$])</match>
+    </context>
+    <context id="register" style-ref="register" class="asm-register">
+      <match>(?&lt;![\w.@$])(?:A|X|Y)(?![\w$])</match>
+    </context>
+    <context id="stack-register">
+      <match>(?&lt;=,)[ \t]*(S)\b</match>
+      <include><context sub-pattern="1" style-ref="register" class="asm-register"/></include>
+    </context>
+    <context id="line-comment" style-ref="comment" class="comment" class-disabled="no-spell-check" end-at-line-end="true">
+      <start>;</start>
+      <include><context ref="def:in-line-comment"/></include>
+    </context>
+    <context id="block-comment" style-ref="comment" class="comment" class-disabled="no-spell-check">
+      <start>/\*</start>
+      <end>\*/</end>
+      <include>
+        <context sub-pattern="0" where="start" class="tarbo-fold-start tarbo-fold-rule-asm-comment"/>
+        <context sub-pattern="0" where="end" class="tarbo-fold-end tarbo-fold-rule-asm-comment"/>
+        <context ref="def:in-comment"/>
+      </include>
+    </context>
+    <context id="string" style-ref="string" class="string" class-disabled="no-spell-check" end-at-line-end="true">
+      <start>"</start>
+      <end>"</end>
+    </context>
+    <context id="escaped-string" style-ref="string" class="string" class-disabled="no-spell-check" end-at-line-end="true">
+      <start>"</start>
+      <end>"</end>
+      <include><context ref="def:escape"/></include>
+    </context>
+    <context id="character" style-ref="string" class="string">
+      <match>'(?:\\.|[^\n])'</match>
+    </context>
+    <context id="asm65-common" class="no-spell-check">
+      <include>
+        <context ref="nmos"/>
+      </include>
+    </context>
+  </definitions>
+</language>

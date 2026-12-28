@@ -17,6 +17,16 @@
     <file alias="dictionaries/en_US.zip">dictionaries/hunspell-en_US-2026.02.25.zip</file>
     <file alias="mode7-smooth.ttf" compressed="true">assets/mode7-smooth.ttf</file>
     <file alias="tarboedit.svg">packaging/tarboedit.svg</file>
+    <file alias="language-specs/cupl.lang" compressed="true">assets/language-specs/cupl.lang</file>
+    <file alias="language-specs/asm65-common.lang" compressed="true">assets/language-specs/asm65-common.lang</file>
+    <file alias="language-specs/ca65.lang" compressed="true">assets/language-specs/ca65.lang</file>
+    <file alias="language-specs/beebasm.lang" compressed="true">assets/language-specs/beebasm.lang</file>
+    <file alias="language-specs/asm6502caed.lang" compressed="true">assets/language-specs/asm6502caed.lang</file>
+    <file alias="language-specs/m68k.lang" compressed="true">assets/language-specs/m68k.lang</file>
+    <file alias="language-specs/z80.lang" compressed="true">assets/language-specs/z80.lang</file>
+    <file alias="language-specs/turbo-pascal.lang" compressed="true">assets/language-specs/turbo-pascal.lang</file>
+    <file alias="language-specs/asm65816caed.lang" compressed="true">assets/language-specs/asm65816caed.lang</file>
+    <file alias="language-specs/asm65c02caed.lang" compressed="true">assets/language-specs/asm65c02caed.lang</file>
     <file alias="styles/dark-grey.xml" compressed="true">assets/styles/dark-grey.xml</file>
     <file alias="styles/black-white.xml" compressed="true">assets/styles/black-white.xml</file>
     <file alias="styles/green-mono.xml" compressed="true">assets/styles/green-mono.xml</file>

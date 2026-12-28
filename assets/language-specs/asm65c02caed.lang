@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- CPU-labelled selection of the shared 6502caEd syntax. CPU changes in
+     source are supported; this is a highlighter, not an assembler. -->
+<language id="asm65c02caed" name="65C02 Assembly (6502caEd)" version="2.0" section="Source">
+  <metadata>
+    <property name="globs">*.65c02caed;*.65C02CAED</property>
+    <property name="line-comment-start">;</property>
+    <property name="block-comment-start">/*</property>
+    <property name="block-comment-end">*/</property>
+    <property name="tarbo-foldable">true</property>
+  </metadata>
+  <definitions>
+    <context id="asm65c02caed" class="no-spell-check">
+      <include><context ref="asm6502caed:asm6502caed"/></include>
+    </context>
+  </definitions>
+</language>

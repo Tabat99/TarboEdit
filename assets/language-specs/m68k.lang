@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Motorola 68k family: integer, coprocessor and privileged instructions.
+     Motorola-style assembler syntax with common dot-prefixed directives. -->
+<language id="m68k" name="68000 Family Assembly (68k)" version="2.0" section="Source">
+  <metadata>
+    <property name="globs">*.68k;*.68K;*.m68k;*.M68K;*.m68K;*.M68k;*.68000;*.68020;*.68030;*.68040</property>
+    <property name="line-comment-start">;</property>
+    <property name="block-comment-start">/*</property>
+    <property name="block-comment-end">*/</property>
+    <property name="tarbo-foldable">true</property>
+  </metadata>
+  <styles>
+    <style id="instruction" name="Instruction" map-to="def:keyword"/>
+    <style id="directive" name="Directive" map-to="def:preprocessor"/>
+    <style id="data" name="Data" map-to="def:type"/>
+    <style id="label" name="Label" map-to="def:special-char"/>
+    <style id="register" name="Register" map-to="def:type"/>
+    <style id="number" name="Number" map-to="def:number"/>
+    <style id="operator" name="Operator" map-to="def:operator"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="parameter" name="Parameter" map-to="def:constant"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="line-comment" style-ref="comment" class="comment" class-disabled="no-spell-check" end-at-line-end="true">
+      <start>;|//|^[ \t]*\*(?![ \t]*=)</start>
+      <include><context ref="def:in-line-comment"/></include>
+    </context>
+    <context id="block-comment" style-ref="comment" class="comment" class-disabled="no-spell-check">
+      <start>/\*</start>
+      <end>\*/</end>
+      <include>
+        <context sub-pattern="0" where="start" class="tarbo-fold-start tarbo-fold-rule-m68k-comment"/>
+        <context sub-pattern="0" where="end" class="tarbo-fold-end tarbo-fold-rule-m68k-comment"/>
+        <context ref="def:in-comment"/>
+      </include>
+    </context>
+    <context id="double-string" style-ref="string" class="string" end-at-line-end="true">
+      <start>"</start>
+      <end>"</end>
+      <include><context ref="def:escape"/></include>
+    </context>
+    <context id="single-string" style-ref="string" class="string" end-at-line-end="true">
+      <start>'</start>
+      <end>'</end>
+      <include><context ref="def:escape"/></include>
+    </context>
+    <context id="fold-if-start">
+      <match>^[ \t]*(\.?(?:IF|IFEQ|IFNE|IFGT|IFGE|IFLT|IFLE|IFC|IFNC|IFD|IFND|IFDEF|IFNDEF|IFB|IFNB|IFGEU|IFGTU|IFLEU|IFLTU))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-m68k-if"/>
+      </include>
+    </context>
+    <context id="fold-if-middle">
+      <match>^[ \t]*(\.?(?:ELSE|ELSEIF|ELIF))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="directive" class="asm-directive tarbo-fold-middle tarbo-fold-rule-m68k-if"/>
+      </include>
+    </context>
+    <context id="fold-if-end">
+      <match>^[ \t]*(\.?(?:ENDC|ENDIF))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-m68k-if"/>
+      </include>
+    </context>
+    <context id="fold-macro-start">
+      <match>^(?:([a-z_][\w.$]*):?[ \t]+)?[ \t]*(\.?(?:MACRO))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="label" class="asm-label"/>
+        <context sub-pattern="2" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-m68k-macro"/>
+      </include>
+    </context>
+    <context id="fold-macro-end">
+      <match>^[ \t]*(\.?(?:ENDM|ENDMACRO|MEND))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-m68k-macro"/>
+      </include>
+    </context>
+    <context id="fold-repeat-start">
+      <match>^[ \t]*(\.?(?:REPT|REPEAT|IRP|IRPC))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-m68k-repeat"/>
+      </include>
+    </context>
+    <context id="fold-repeat-end">
+      <match>^[ \t]*(\.?(?:ENDR|ENDREPEAT))(?![\w.$])</match>
+      <include>
+        <context sub-pattern="1" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-m68k-repeat"/>
+      </include>
+    </context>
+    <context id="explicit-label" style-ref="label" class="asm-label">
+      <match>(?&lt;![\w.$@])(?:[.@]?[a-z_][\w.$]*|[0-9]+)(?=:)</match>
+    </context>
+    <context id="integer" style-ref="instruction" class="asm-instruction">
+      <match>(?&lt;![\w.$@])(?:ABCD|ADD|ADDA|ADDI|ADDQ|ADDX|AND|ANDI|ASL|ASR|BCHG|BCLR|BSET|BTST|CHK|CLR|CMP|CMPA|CMPI|CMPM|DBRA|DIVS|DIVU|EOR|EORI|EXG|EXT|ILLEGAL|JMP|JSR|LEA|LINK|LSL|LSR|MOVE|MOVEA|MOVEM|MOVEP|MOVEQ|MULS|MULU|NBCD|NEG|NEGX|NOP|NOT|OR|ORI|PEA|RESET|ROL|ROR|ROXL|ROXR|RTE|RTR|RTS|SBCD|STOP|SUB|SUBA|SUBI|SUBQ|SUBX|SWAP|TAS|TRAP|TRAPV|TST|UNLK|BRA|BSR)(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="extended" style-ref="instruction" class="asm-instruction">
+      <match>(?&lt;![\w.$@])(?:BKPT|MOVEC|MOVES|RTD|BFCHG|BFCLR|BFEXTS|BFEXTU|BFFFO|BFINS|BFSET|BFTST|CALLM|CAS|CAS2|CHK2|CMP2|EXTB|PACK|UNPK|RTM|DIVSL|DIVUL)(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="mmu-cache" style-ref="instruction" class="asm-instruction">
+      <match>(?&lt;![\w.$@])(?:PFLUSH|PFLUSHA|PFLUSHS|PFLUSHAN|PFLUSHN|PLOADR|PLOADW|PMOVE|PMOVEFD|PTEST|PTESTR|PTESTW|PVALID|PSAVE|PRESTORE|CINVA|CINVL|CINVP|CPUSHA|CPUSHL|CPUSHP|MOVE16)(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="floating-point" style-ref="instruction" class="asm-instruction">
+      <match>(?&lt;![\w.$@])(?:FABS|FACOS|FADD|FASIN|FATAN|FATANH|FCMP|FCOS|FCOSH|FDABS|FDADD|FDDIV|FDMOVE|FDMUL|FDNEG|FDSQRT|FDSUB|FDIV|FETOX|FETOXM1|FGETEXP|FGETMAN|FINT|FINTRZ|FLOG10|FLOG2|FLOGN|FLOGNP1|FMOD|FMOVE|FMOVECR|FMOVEM|FMUL|FNEG|FNOP|FREM|FRESTORE|FSAVE|FSCALE|FSGLDIV|FSGLMUL|FSIN|FSINCOS|FSINH|FSQRT|FSUB|FTAN|FTANH|FTENTOX|FTST|FTWOTOX|FSABS|FSADD|FSDIV|FSMOVE|FSMUL|FSNEG|FSSQRT|FSSUB)(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="conditions" style-ref="instruction" class="asm-instruction">
+      <match>(?&lt;![\w.$@])(?:B(?:CC|CS|EQ|GE|GT|HI|LE|LS|LT|MI|NE|PL|VC|VS|HS|LO)|(?:DB|S|TRAP)(?:CC|CS|EQ|GE|GT|HI|LE|LS|LT|MI|NE|PL|VC|VS|HS|LO|T|F)|(?:FB|FDB|FS|FTRAP)(?:F|EQ|OGT|OGE|OLT|OLE|OGL|OR|UN|UEQ|UGT|UGE|ULT|ULE|NE|T|SF|SEQ|GT|GE|LT|LE|GL|GLE|NGLE|NGL|NLE|NLT|NGE|NGT|SNE|ST)|(?:PB|PDB|PS|PTRAP)(?:BS|BC|LS|LC|SS|SC|AS|AC|WS|WC|IS|IC|GS|GC|CS|CC))(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="directive" style-ref="directive" class="asm-directive">
+      <match>(?&lt;![\w.$@])\.?(?:ORG|RORG|EQU|SET|EQUR|REG|END|SECTION|TEXT|DATA|BSS|XDEF|XREF|EXPORT|IMPORT|GLOBAL|GLOBL|EXTERN|INCLUDE|INCBIN|CNOP|ALIGN|EVEN|CPU|MACHINE|OPT|FPU|MMU|FAIL|WARN|PRINTT|PRINTV|LIST|NOLIST|RSRESET|RSSET|RS|OFFSET|IDNT|NAME|INCDIR|OUTPUT|COMM|LCOMM|ASCII|ASCIZ|STRUC|ENDSTRUCT|STRUCT|ENDS|TYPE|SIZE|FILE)(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="data" style-ref="data" class="asm-data">
+      <match>(?&lt;![\w.$@])\.?(?:DC|DCB|DS|DB|DW|DL|BYTE|WORD|LONG|SHORT|QUAD|SPACE|SKIP|FILL|FLOAT|DOUBLE)(?:\.[BWLSDXPQ])?(?![\w.$])</match>
+    </context>
+    <context id="register" style-ref="register" class="asm-register">
+      <match>(?&lt;![\w.$@])%?(?:[AD][0-7]|FP[0-7]|Z[AD][0-7]|ZPC|SP|USP|SSP|ISP|MSP|PC|SR|CCR|SFC|DFC|VBR|CACR|CAAR|TC|ITT[01]|DTT[01]|URP|SRP|CRP|MMUSR|TT[01]|FPCR|FPSR|FPIAR)(?:\.[WL])?(?![\w.$])</match>
+    </context>
+    <context id="macro-parameter" style-ref="parameter" class="asm-parameter">
+      <match>\\(?:[0-9]+|[a-z_][\w]*|@|\(\))</match>
+    </context>
+    <context id="local-label" style-ref="label" class="asm-label">
+      <match>(?&lt;![\w.$@])(?:[.@][a-z_][\w.$]*|[0-9]+[bf]|[a-z_][\w.]*\$)(?![\w.$])</match>
+    </context>
+    <context id="column-label" style-ref="label" class="asm-label">
+      <match>^[a-z_][\w.$]*(?=[ \t]|$)</match>
+    </context>
+    <context id="number" style-ref="number" class="asm-number">
+      <match>(?&lt;![\w.$%])(?:\$[0-9a-f]+|%[01]+|@[0-7]+|0x[0-9a-f]+|0b[01]+|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)(?![\w.$])</match>
+    </context>
+    <context id="operator" style-ref="operator" class="asm-operator">
+      <match>&lt;&lt;|&gt;&gt;|==|!=|&lt;=|&gt;=|&lt;&gt;|[+*/%&lt;&gt;=&amp;|^~!#,:()\[\]{}-]</match>
+    </context>
+    <context id="m68k" class="no-spell-check">
+      <include>
+        <context ref="line-comment"/>
+        <context ref="block-comment"/>
+        <context ref="double-string"/>
+        <context ref="single-string"/>
+        <context ref="fold-if-start"/>
+        <context ref="fold-if-middle"/>
+        <context ref="fold-if-end"/>
+        <context ref="fold-macro-start"/>
+        <context ref="fold-macro-end"/>
+        <context ref="fold-repeat-start"/>
+        <context ref="fold-repeat-end"/>
+        <context ref="explicit-label"/>
+        <context ref="integer"/>
+        <context ref="extended"/>
+        <context ref="mmu-cache"/>
+        <context ref="floating-point"/>
+        <context ref="conditions"/>
+        <context ref="directive"/>
+        <context ref="data"/>
+        <context ref="register"/>
+        <context ref="macro-parameter"/>
+        <context ref="local-label"/>
+        <context ref="column-label"/>
+        <context ref="number"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+  </definitions>
+</language>

@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Dialect syntax based on the ca65 User Guide (https://cc65.github.io/doc/ca65.html). Highlighting covers the 65xx families, not other CPU families; optional syntax features are permissive. -->
+<language id="ca65" name="6502 Assembly (ca65)" version="2.0" section="Source">
+  <metadata>
+    <property name="globs">*.ca65;*.CA65</property>
+    <property name="line-comment-start">;</property>
+    <property name="tarbo-foldable">true</property>
+    <property name="block-comment-start">/*</property>
+    <property name="block-comment-end">*/</property>
+  </metadata>
+  <styles>
+    <style id="instruction" name="Instruction" map-to="def:keyword"/>
+    <style id="extended-instruction" name="Extended instruction" map-to="def:keyword"/>
+    <style id="undocumented-instruction" name="Undocumented instruction" map-to="def:warning"/>
+    <style id="directive" name="Directive" map-to="def:preprocessor"/>
+    <style id="data" name="Data" map-to="def:type"/>
+    <style id="label" name="Label" map-to="def:special-char"/>
+    <style id="register" name="Register" map-to="def:type"/>
+    <style id="number" name="Number" map-to="def:number"/>
+    <style id="operator" name="Operator" map-to="def:operator"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="function" name="Function" map-to="def:builtin"/>
+    <style id="constant" name="Constant" map-to="def:constant"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="fold-if-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-if">
+      <match>(?&lt;![\w.@$])(?:\.ifpsweet16|\.ifp45gs02|\.ifnblank|\.ifblank|\.ifconst|\.ifp4510|\.ifp6280|\.ifpce02|\.ifpm740|\.ifpsc02|\.ifpwc02|\.ifndef|\.ifnref|\.ifp02x|\.ifp816|\.ifpc02|\.ifpdtv|\.ifdef|\.ifp02|\.ifref|\.if)(?![\w$])</match>
+    </context>
+    <context id="fold-if-middle" style-ref="directive" class="asm-directive tarbo-fold-middle tarbo-fold-rule-asm-if">
+      <match>(?&lt;![\w.@$])(?:\.elseif|\.else)(?![\w$])</match>
+    </context>
+    <context id="fold-if-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-if">
+      <match>(?&lt;![\w.@$])(?:\.endif)(?![\w$])</match>
+    </context>
+    <context id="fold-macro-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-macro">
+      <match>(?&lt;![\w.@$])(?:\.macro|\.mac)(?![\w$])</match>
+    </context>
+    <context id="fold-macro-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-macro">
+      <match>(?&lt;![\w.@$])(?:\.endmacro|\.endmac)(?![\w$])</match>
+    </context>
+    <context id="fold-repeat-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-repeat">
+      <match>(?&lt;![\w.@$])(?:\.repeat)(?![\w$])</match>
+    </context>
+    <context id="fold-repeat-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-repeat">
+      <match>(?&lt;![\w.@$])(?:\.endrepeat|\.endrep)(?![\w$])</match>
+    </context>
+    <context id="fold-proc-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-proc">
+      <match>(?&lt;![\w.@$])(?:\.proc)(?![\w$])</match>
+    </context>
+    <context id="fold-proc-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-proc">
+      <match>(?&lt;![\w.@$])(?:\.endproc)(?![\w$])</match>
+    </context>
+    <context id="fold-scope-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-scope">
+      <match>(?&lt;![\w.@$])(?:\.scope)(?![\w$])</match>
+    </context>
+    <context id="fold-scope-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-scope">
+      <match>(?&lt;![\w.@$])(?:\.endscope)(?![\w$])</match>
+    </context>
+    <context id="fold-enum-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-enum">
+      <match>(?&lt;![\w.@$])(?:\.enum)(?![\w$])</match>
+    </context>
+    <context id="fold-enum-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-enum">
+      <match>(?&lt;![\w.@$])(?:\.endenum)(?![\w$])</match>
+    </context>
+    <context id="fold-struct-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-struct">
+      <match>(?&lt;![\w.@$])(?:\.struct)(?![\w$])</match>
+    </context>
+    <context id="fold-struct-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-struct">
+      <match>(?&lt;![\w.@$])(?:\.endstruct)(?![\w$])</match>
+    </context>
+    <context id="fold-union-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-union">
+      <match>(?&lt;![\w.@$])(?:\.union)(?![\w$])</match>
+    </context>
+    <context id="fold-union-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-union">
+      <match>(?&lt;![\w.@$])(?:\.endunion)(?![\w$])</match>
+    </context>
+    <context id="directive" style-ref="directive" class="asm-directive">
+      <match>(?&lt;![\w.@$])(?:\.constructor|\.forceimport|\.interruptor|\.pushcharmap|\.autoimport|\.destructor|\.pagelength|\.popcharmap|\.debuginfo|\.exitmacro|\.listbytes|\.localchar|\.delmacro|\.exportzp|\.globalzp|\.importzp|\.psweet16|\.undefine|\.zeropage|\.charmap|\.exitmac|\.feature|\.fileopt|\.include|\.literal|\.macpack|\.p45gs02|\.pagelen|\.pushcpu|\.pushseg|\.referto|\.segment|\.warning|\.assert|\.condes|\.define|\.delmac|\.export|\.global|\.import|\.incbin|\.popcpu|\.popseg|\.rodata|\.setcpu|\.error|\.fatal|\.local|\.p4510|\.p6280|\.pce02|\.pm740|\.psc02|\.pwc02|\.refto|\.reloc|\.smart|\.undef|\.case|\.code|\.data|\.fopt|\.list|\.p02x|\.p816|\.pc02|\.pdtv|\.a16|\.bss|\.end|\.i16|\.org|\.out|\.p02|\.set|\.tag|\.a8|\.i8)(?![\w$])</match>
+    </context>
+    <context id="data" style-ref="data" class="asm-data">
+      <match>(?&lt;![\w.@$])(?:\.bankbytes|\.faraddr|\.hibytes|\.lobytes|\.asciiz|\.align|\.dword|\.addr|\.byte|\.dbyt|\.word|\.byt|\.res)(?![\w$])</match>
+    </context>
+    <context id="function" style-ref="function" class="asm-function">
+      <match>(?&lt;![\w.@$])(?:\.definedmacro|\.capability|\.ismnemonic|\.paramcount|\.referenced|\.addrsize|\.bankbyte|\.defined|\.sprintf|\.concat|\.hibyte|\.hiword|\.ismnem|\.lobyte|\.loword|\.sizeof|\.string|\.strlen|\.tcount|\.xmatch|\.blank|\.const|\.ident|\.match|\.right|\.strat|\.bank|\.left|\.cap|\.def|\.max|\.mid|\.min|\.ref)(?![\w$])</match>
+    </context>
+    <context id="label" style-ref="label" class="asm-label">
+      <match>(?&lt;![\w.@])@?[a-z_][\w$]*(?=:(?![:=]))|(?&lt;![\w@]):(?:\++|-+|&lt;+|&gt;+)|^[ \t]*:(?![:=])|(?&lt;![\w@])@[a-z_]\w*|^[ \t]*[a-z_]\w*(?=[ \t]*(?::?=|\.set\b))</match>
+    </context>
+    <context id="number" style-ref="number" class="asm-number">
+      <match>(?&lt;![\w.$%])(?:\$[\da-f]+(?:_[\da-f]+)*|%[01]+(?:_[01]+)*|[0-9][\da-f]*h|[0-9]+(?:_[0-9]+)*)(?!\w)</match>
+    </context>
+    <context id="operator" style-ref="operator" class="asm-operator">
+      <match>(?&lt;![\w.])\.(?:and|or|xor|not|bitand|bitor|bitxor|bitnot|mod|shl|shr)\b|:=|::|&lt;&lt;|&gt;&gt;|&lt;=|&gt;=|&lt;&gt;|[+*/%&lt;&gt;=&amp;|^~!#,:()\[\]-]</match>
+    </context>
+    <context id="illegal" style-ref="undocumented-instruction" class="asm-instruction">
+      <match>(?&lt;![\w.@$])(?:ALR|ANC|ANE|ARR|AXS|DCP|ISC|JAM|LAS|LAX|RLA|RRA|SAX|SHA|SHX|SHY|SLO|SRE|TAS)(?![\w$])</match>
+    </context>
+    <context id="ca65" class="no-spell-check">
+      <include>
+        <context ref="asm65-common:line-comment"/>
+        <context ref="asm65-common:block-comment"/>
+        <context ref="asm65-common:escaped-string"/>
+        <context ref="asm65-common:character"/>
+        <context ref="fold-if-start"/>
+        <context ref="fold-if-middle"/>
+        <context ref="fold-if-end"/>
+        <context ref="fold-macro-start"/>
+        <context ref="fold-macro-end"/>
+        <context ref="fold-repeat-start"/>
+        <context ref="fold-repeat-end"/>
+        <context ref="fold-proc-start"/>
+        <context ref="fold-proc-end"/>
+        <context ref="fold-scope-start"/>
+        <context ref="fold-scope-end"/>
+        <context ref="fold-enum-start"/>
+        <context ref="fold-enum-end"/>
+        <context ref="fold-struct-start"/>
+        <context ref="fold-struct-end"/>
+        <context ref="fold-union-start"/>
+        <context ref="fold-union-end"/>
+        <context ref="directive"/>
+        <context ref="data"/>
+        <context ref="function"/>
+        <context ref="label"/>
+        <context ref="number"/>
+        <context ref="illegal"/>
+        <context ref="asm65-common:nmos"/>
+        <context ref="asm65-common:cmos"/>
+        <context ref="asm65-common:rockwell"/>
+        <context ref="asm65-common:wdc"/>
+        <context ref="asm65-common:65816"/>
+        <context ref="asm65-common:register"/>
+        <context ref="asm65-common:stack-register"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+  </definitions>
+</language>

@@ -1,0 +1,290 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- TarboEdit CUPL syntax definition. Language syntax based on the CUPL
+     Programmer's Reference Guide and Microchip's ATF15xx fitter guide. -->
+<language id="cupl" name="CUPL" version="2.0" section="Source">
+  <metadata>
+    <property name="globs">*.pld;*.plD;*.pLd;*.pLD;*.Pld;*.PlD;*.PLd;*.PLD</property>
+    <property name="block-comment-start">/*</property>
+    <property name="block-comment-end">*/</property>
+  </metadata>
+  <styles>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="header" name="Design header" map-to="def:keyword"/>
+    <style id="header-value" name="Design header value" map-to="def:string"/>
+    <style id="device" name="Target device" map-to="def:type"/>
+    <style id="function" name="Arithmetic function" map-to="def:builtin"/>
+    <style id="declaration" name="Declaration" map-to="def:type"/>
+    <style id="keyword" name="Keyword" map-to="def:keyword"/>
+    <style id="extension" name="Logic extension" map-to="def:builtin"/>
+    <style id="preprocessor" name="Preprocessor" map-to="def:preprocessor"/>
+    <style id="number" name="Number" map-to="def:number"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="operator" name="Operator" map-to="def:operator"/>
+  </styles>
+  <!-- Keywords and base prefixes may have either case; ordinary identifiers
+       remain untouched, since CUPL signal names are case-sensitive. -->
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="block-comment" style-ref="comment" class="comment" class-disabled="no-spell-check">
+      <start>/\*</start>
+      <end>\*/</end>
+      <include><context ref="def:in-comment"/></include>
+    </context>
+    <!-- Also recognise // comments found in CUPL source files. -->
+    <context id="line-comment" style-ref="comment" end-at-line-end="true" class="comment" class-disabled="no-spell-check">
+      <start>//</start>
+      <include><context ref="def:in-line-comment"/></include>
+    </context>
+    <context id="quoted-text" style-ref="string" end-at-line-end="true" class="string" class-disabled="no-spell-check">
+      <start>"</start>
+      <end>"</end>
+    </context>
+    <!-- Directive arguments use normal expression syntax, not table constants.
+         The fold classes cover the directive name only (not comments/arguments). -->
+    <context id="directive-if" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:ifdef|ifndef))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-start tarbo-fold-rule-cupl-if"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-else" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:else))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-middle tarbo-fold-rule-cupl-if"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-endif" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:endif))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-end tarbo-fold-rule-cupl-if"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-repeat" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:repeat))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-start tarbo-fold-rule-cupl-repeat"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-repend" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:repend))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-end tarbo-fold-rule-cupl-repeat"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-macro" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:macro))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-start tarbo-fold-rule-cupl-macro"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-mend" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:mend))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive tarbo-fold-end tarbo-fold-rule-cupl-macro"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directive-other" end-at-line-end="true">
+      <start>^[ \t]*(\$(?:define|undef|include))\b</start>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="preprocessor" class="cupl-directive"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="directives">
+      <include>
+        <context ref="directive-if"/>
+        <context ref="directive-else"/>
+        <context ref="directive-endif"/>
+        <context ref="directive-repeat"/>
+        <context ref="directive-repend"/>
+        <context ref="directive-macro"/>
+        <context ref="directive-mend"/>
+        <context ref="directive-other"/>
+      </include>
+    </context>
+    <!-- Header values are descriptive text, not logic equations. -->
+    <context id="device-header" end-at-line-end="true" style-ref="device" class="cupl-device">
+      <start>^[ \t]*(device)\b[ \t]+</start>
+      <end>;</end>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="header" class="cupl-header"/>
+        <context ref="block-comment"/>
+        <context ref="line-comment"/>
+      </include>
+    </context>
+    <context id="design-header" end-at-line-end="true" style-ref="header-value" class="cupl-header-value">
+      <start>^[ \t]*(name|partno|date|revision|rev|designer|company|assembly|assy|location|loc)\b[ \t]+</start>
+      <end>;</end>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="header" class="cupl-header"/>
+        <context ref="block-comment"/>
+        <context ref="line-comment"/>
+      </include>
+    </context>
+    <context id="header" style-ref="header" class="cupl-header">
+      <keyword>name</keyword>
+      <keyword>partno</keyword>
+      <keyword>date</keyword>
+      <keyword>revision</keyword>
+      <keyword>rev</keyword>
+      <keyword>designer</keyword>
+      <keyword>company</keyword>
+      <keyword>assembly</keyword>
+      <keyword>assy</keyword>
+      <keyword>location</keyword>
+      <keyword>loc</keyword>
+      <keyword>device</keyword>
+    </context>
+    <context id="declarations" style-ref="declaration" class="cupl-declaration">
+      <keyword>pin</keyword>
+      <keyword>pinnode</keyword>
+      <keyword>node</keyword>
+      <keyword>field</keyword>
+      <keyword>fld</keyword>
+      <keyword>group</keyword>
+      <keyword>fuse</keyword>
+      <keyword>format</keyword>
+      <keyword>property</keyword>
+      <keyword>register_select</keyword>
+    </context>
+    <context id="keywords" style-ref="keyword" class="cupl-keyword">
+      <keyword>append</keyword>
+      <keyword>condition</keyword>
+      <keyword>default</keyword>
+      <keyword>else</keyword>
+      <keyword>function</keyword>
+      <keyword>if</keyword>
+      <keyword>jump</keyword>
+      <keyword>macro</keyword>
+      <keyword>min</keyword>
+      <keyword>next</keyword>
+      <keyword>out</keyword>
+      <keyword>present</keyword>
+      <keyword>sequence(?:d|jk|rs|t)?</keyword>
+      <keyword>table</keyword>
+    </context>
+    <context id="arithmetic-function" style-ref="function" class="cupl-function">
+      <match>\b(?:log(?:2|8|16)?)(?=[ \t]*\()</match>
+    </context>
+    <context id="extension" style-ref="extension" class="cupl-extension">
+      <match>(?&lt;=\w|\])\.(?:ap|ar|ca|ce|ck|ckmux|d|dfb|dq|imux|int|io|ioap|ioar|iock|iod|iol|iosp|iosr|j|k|l|le|lemux|lfb|lq|obs|oe|oemux|pr|r|s|sp|sr|t|tec|tfb|t1|t2)\b</match>
+    </context>
+    <!-- CUPL's quoted base prefix is not a string delimiter. X bits are
+         legal don't-care digits in binary, octal and hexadecimal values. -->
+    <context id="based-number" style-ref="number" class="cupl-number">
+      <match>(?&lt;!\w)'?(?:b'[01x]+|o'[0-7x]+|d'[0-9]+|h'[0-9a-fx]+)(?!\w)</match>
+    </context>
+    <context id="base-prefix" style-ref="number" class="cupl-number">
+      <match>(?&lt;!\w)'?[bodh]'(?=[\[{])</match>
+    </context>
+    <context id="number" style-ref="number" class="cupl-number">
+      <match>\b[0-9][0-9a-fx]*\b</match>
+    </context>
+    <!-- The right-hand side of equality/range notation is a constant.
+         Never treat a bare A-F signal in an ordinary logic expression as a number. -->
+    <context id="hex-constant" style-ref="number" class="cupl-number">
+      <match>\b[0-9a-fx]+\b</match>
+    </context>
+    <context id="equality-constant">
+      <match>(:)[ \t]*([a-fx][0-9a-fx]*)\b</match>
+      <include>
+        <context sub-pattern="1" style-ref="operator" class="cupl-operator"/>
+        <context sub-pattern="2" style-ref="number" class="cupl-number"/>
+      </include>
+    </context>
+    <context id="hex-range">
+      <start>((?&lt;!\w)'?h')[ \t]*\[</start>
+      <end>\]|(?=;)</end>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="number" class="cupl-number"/>
+        <context ref="block-comment"/>
+        <context ref="line-comment"/>
+        <context ref="macro-expression"/>
+        <context ref="hex-constant"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+    <context id="equality-range">
+      <start>(:)[ \t]*\[</start>
+      <end>\]|(?=;)</end>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="operator" class="cupl-operator"/>
+        <context ref="block-comment"/>
+        <context ref="line-comment"/>
+        <context ref="macro-expression"/>
+        <context ref="based-number"/>
+        <context ref="hex-constant"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+    <context id="operator" style-ref="operator" class="cupl-operator">
+      <match>=&gt;|\.\.|\*\*|[!&amp;#$=:+*/%\-^@]</match>
+    </context>
+    <!-- Common expression contexts do not assume that a bare hex-looking
+         identifier is a literal. Reused inside directives and macro braces. -->
+    <context id="expression">
+      <include>
+        <context ref="block-comment"/>
+        <context ref="line-comment"/>
+        <context ref="quoted-text"/>
+        <context ref="extension"/>
+        <context ref="header"/>
+        <context ref="declarations"/>
+        <context ref="keywords"/>
+        <context ref="arithmetic-function"/>
+        <context ref="hex-range"/>
+        <context ref="equality-range"/>
+        <context ref="equality-constant"/>
+        <context ref="based-number"/>
+        <context ref="base-prefix"/>
+        <context ref="number"/>
+        <context ref="operator"/>
+      </include>
+    </context>
+    <context id="macro-expression">
+      <start>\{</start>
+      <end>\}</end>
+      <include>
+        <context ref="macro-expression"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <!-- Table entry values are constants; the header and macro expressions
+         still use ordinary identifier rules. -->
+    <context id="table-body">
+      <start>\{</start>
+      <end>\}</end>
+      <include>
+        <context ref="directives"/>
+        <context ref="macro-expression"/>
+        <context ref="expression"/>
+        <context ref="hex-constant"/>
+      </include>
+    </context>
+    <context id="table-region">
+      <start>\b(table)\b</start>
+      <end>(?&lt;=\})|(?=;)</end>
+      <include>
+        <context sub-pattern="1" where="start" style-ref="keyword" class="cupl-keyword"/>
+        <context ref="table-body"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+    <context id="cupl" class="no-spell-check">
+      <include>
+        <context ref="directives"/>
+        <context ref="device-header"/>
+        <context ref="design-header"/>
+        <context ref="table-region"/>
+        <context ref="expression"/>
+      </include>
+    </context>
+  </definitions>
+</language>

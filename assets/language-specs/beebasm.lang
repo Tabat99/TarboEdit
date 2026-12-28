@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Dialect syntax based on the BeebAsm reference (https://github.com/stardot/beebasm). -->
+<language id="beebasm" name="6502 Assembly (BeebAsm)" version="2.0" section="Source">
+  <metadata>
+    <property name="globs">*.beebasm;*.BEEBASM</property>
+    <property name="line-comment-start">;</property>
+    <property name="tarbo-foldable">true</property>
+  </metadata>
+  <styles>
+    <style id="instruction" name="Instruction" map-to="def:keyword"/>
+    <style id="extended-instruction" name="Extended instruction" map-to="def:keyword"/>
+    <style id="undocumented-instruction" name="Undocumented instruction" map-to="def:warning"/>
+    <style id="directive" name="Directive" map-to="def:preprocessor"/>
+    <style id="data" name="Data" map-to="def:type"/>
+    <style id="label" name="Label" map-to="def:special-char"/>
+    <style id="register" name="Register" map-to="def:type"/>
+    <style id="number" name="Number" map-to="def:number"/>
+    <style id="operator" name="Operator" map-to="def:operator"/>
+    <style id="string" name="String" map-to="def:string"/>
+    <style id="comment" name="Comment" map-to="def:comment"/>
+    <style id="function" name="Function" map-to="def:builtin"/>
+    <style id="constant" name="Constant" map-to="def:constant"/>
+  </styles>
+  <default-regex-options case-sensitive="false"/>
+  <definitions>
+    <context id="fold-if-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-if">
+      <match>(?&lt;![\w.@$])(?:IF)(?![\w$])</match>
+    </context>
+    <context id="fold-if-middle" style-ref="directive" class="asm-directive tarbo-fold-middle tarbo-fold-rule-asm-if">
+      <match>(?&lt;![\w.@$])(?:ELIF|ELSE)(?![\w$])</match>
+    </context>
+    <context id="fold-if-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-if">
+      <match>(?&lt;![\w.@$])(?:ENDIF)(?![\w$])</match>
+    </context>
+    <context id="fold-for-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-for">
+      <match>(?&lt;![\w.@$])(?:FOR)(?![\w$])</match>
+    </context>
+    <context id="fold-for-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-for">
+      <match>(?&lt;![\w.@$])(?:NEXT)(?![\w$])</match>
+    </context>
+    <context id="fold-macro-start" style-ref="directive" class="asm-directive tarbo-fold-start tarbo-fold-rule-asm-macro">
+      <match>(?&lt;![\w.@$])(?:MACRO)(?![\w$])</match>
+    </context>
+    <context id="fold-macro-end" style-ref="directive" class="asm-directive tarbo-fold-end tarbo-fold-rule-asm-macro">
+      <match>(?&lt;![\w.@$])(?:ENDMACRO)(?![\w$])</match>
+    </context>
+    <context id="backslash-comment" style-ref="comment" class="comment" class-disabled="no-spell-check" end-at-line-end="true">
+      <start>\\</start>
+      <include><context ref="def:in-line-comment"/></include>
+    </context>
+    <context id="directive" style-ref="directive" class="asm-directive">
+      <match>(?&lt;![\w.@$])(?:SOURCELINE|COPYBLOCK|RANDOMIZE|PUTBASIC|INCLUDE|MAPCHAR|PUTFILE|PUTTEXT|ASSERT|INCBIN|CLEAR|ERROR|GUARD|PRINT|SAVE|ASM|CPU|ORG)(?![\w$])</match>
+    </context>
+    <context id="data" style-ref="data" class="asm-data">
+      <match>(?&lt;![\w.@$])(?:SKIPTO|ALIGN|EQUB|EQUD|EQUS|EQUW|SKIP)(?![\w$])</match>
+    </context>
+    <context id="function" style-ref="function" class="asm-function">
+      <match>(?&lt;![\w.@$])(?:EVAL|ABS|ACS|ASC|ASN|ATN|COS|DEG|EXP|INT|LEN|LOG|NOT|RAD|RND|SGN|SIN|SQR|TAN|VAL|HI|LN|LO)(?![\w$])(?=[ \t]*\()|(?&lt;![\w.$])(?:STR\$~?|CHR\$|MID\$|LEFT\$|RIGHT\$|STRING\$|LOWER\$|UPPER\$|TIME\$|FILELINE\$|CALLSTACK\$)(?![\w$])</match>
+    </context>
+    <context id="constant" style-ref="constant" class="asm-constant">
+      <match>(?&lt;![\w.@$])(?:FALSE|TRUE|PI)(?![\w$])|(?&lt;!\w)P%(?!\w)</match>
+    </context>
+    <context id="label" style-ref="label" class="asm-label">
+      <match>(?&lt;![\w.])\.[*^]?[a-z_]\w*|^[ \t]*[a-z_]\w*\$?(?=[ \t]*=\??)</match>
+    </context>
+    <context id="number" style-ref="number" class="asm-number">
+      <match>(?&lt;![\w.$%])(?:[&amp;$][0-9a-f]+(?:_[0-9a-f]+)*|%[01]+(?:_[01]+)*|(?:[0-9]+(?:_[0-9]+)*(?:\.[0-9]*(?:_[0-9]+)*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?)(?!\w)</match>
+    </context>
+    <context id="statement-and-eor">
+      <match>(?:^|(?&lt;=[:{}]))[ \t]*(?:(\.[*^]?[a-z_]\w*)[ \t]+)?(AND|EOR)\b</match>
+      <include>
+        <context sub-pattern="1" style-ref="label" class="asm-label"/>
+        <context sub-pattern="2" style-ref="instruction" class="asm-instruction"/>
+      </include>
+    </context>
+    <context id="operator" style-ref="operator" class="asm-operator">
+      <match>\b(?:AND|OR|EOR|DIV|MOD)\b|=\?|==|!=|&lt;&gt;|&lt;&lt;|&gt;&gt;|&lt;=|&gt;=|[+*/&lt;&gt;=^~!#,:()\[\]{}-]</match>
+    </context>
+    <context id="beebasm" class="no-spell-check">
+      <include>
+        <context ref="asm65-common:line-comment"/>
+        <context ref="backslash-comment"/>
+        <context ref="asm65-common:string"/>
+        <context ref="asm65-common:character"/>
+        <context ref="fold-if-start"/>
+        <context ref="fold-if-middle"/>
+        <context ref="fold-if-end"/>
+        <context ref="fold-for-start"/>
+        <context ref="fold-for-end"/>
+        <context ref="fold-macro-start"/>
+        <context ref="fold-macro-end"/>
+        <context ref="directive"/>
+        <context ref="data"/>
+        <context ref="function"/>
+        <context ref="constant"/>
+        <context ref="statement-and-eor"/>
+        <context ref="label"/>
+        <context ref="number"/>
+        <context ref="operator"/>
+        <context ref="asm65-common:nmos"/>
+        <context ref="asm65-common:cmos"/>
+        <context ref="asm65-common:register"/>
+      </include>
+    </context>
+  </definitions>
+</language>
