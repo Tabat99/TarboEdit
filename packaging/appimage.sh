@@ -4,9 +4,13 @@
 set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
+# Resolve dependencies using the host defaults, not build-time loader overrides.
+unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT
 
 appdir="$1"
 packaging="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$packaging/release-metadata.sh"
+version="${2:-unknown}"
 usr="$appdir/usr"
 share="$usr/share"
 lib="$usr/lib"
@@ -26,14 +30,14 @@ elf_target() {
     '
 }
 
-declare -A libraries=()
+declare -A libraries=() host_libraries=() loader_sources=()
 # Collect resolved shared libraries, excluding the host loader and C runtime.
 collect_dependencies() {
     local binary="$1" line output name path
     local host='^(ld-linux.*|lib(c|m|pthread|dl|rt|resolv|util|anl|nss_[^.]*)\.so\.[0-9]+)$'
     local resolved='^[[:space:]]*([^[:space:]]+)[[:space:]]+=>[[:space:]]+(/.*[^[:space:]])[[:space:]]+\(0x[[:xdigit:]]+\)$'
 
-    output="$(env -u LD_LIBRARY_PATH ldd -- "$binary")"
+    output="$(env -u LD_LIBRARY_PATH -u LD_PRELOAD -u LD_AUDIT ldd -- "$binary")"
     while IFS= read -r line; do
         if [[ "$line" == *'=> not found'* ]]; then
             printf '%s has an unresolved dependency: %s\n' "$binary" "$line" >&2
@@ -44,6 +48,8 @@ collect_dependencies() {
             path="${BASH_REMATCH[2]}"
             if [[ ! "$name" =~ $host ]]; then
                 libraries["$name"]="$path"
+            else
+                host_libraries["$name"]="$path"
             fi
         fi
     done <<< "$output"
@@ -64,6 +70,7 @@ install_pixbuf_loader() {
 
         relative="usr/lib/pixbuf-loaders/${path##*/}"
         cp -L -- "$path" "$appdir/$relative"
+        loader_sources["$relative"]="$path"
         printf '"@APPDIR@/%s"\n%s\n\n' "$relative" "${entry#*$'\n'}" >> "$lib/pixbuf-loaders.cache"
         collect_dependencies "$path"
         return
@@ -148,3 +155,21 @@ install -m 755 -- "$packaging/AppRun" "$appdir/AppRun"
 cp -- "$share/applications/org.tarboedit.TarboEdit.desktop" "$appdir/"
 cp -- "$packaging/tarboedit.svg" "$appdir/"
 ln -s tarboedit.svg "$appdir/.DirIcon"
+
+# Exact binary inventory; distinguish bundled bytes from build-host libraries
+# intentionally supplied by the target Linux system.
+inventory="$share/doc/tarboedit/runtime-dependencies.tsv"
+{
+    inventory_header
+    inventory_file bundled usr/bin/tarboedit "$executable" TarboEdit "$version"
+    for name in "${!libraries[@]}"; do
+        debian_inventory_file bundled "usr/lib/$name" "$lib/$name" "${libraries[$name]}"
+    done
+    for relative in "${!loader_sources[@]}"; do
+        debian_inventory_file bundled "$relative" "$appdir/$relative" "${loader_sources[$relative]}"
+    done
+    for name in "${!host_libraries[@]}"; do
+        path="${host_libraries[$name]}"
+        debian_inventory_file host-linked "$name" "$path" "$path"
+    done
+} > "$inventory"

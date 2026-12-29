@@ -6,6 +6,7 @@ root="$1"
 prefix=/ucrt64
 build="$root/out/build/windows-package"
 stage="$root/out/windows-stage"
+source "$root/packaging/release-metadata.sh"
 export PATH="$prefix/bin:/usr/bin:$PATH"
 
 packages=(
@@ -46,11 +47,13 @@ fi
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_WIN32_EXECUTABLE=ON \
     "-DPKG_CONFIG_EXECUTABLE=$native_prefix/bin/pkg-config.exe"
 cmake --build "$build" --clean-first
+version="$(cat "$build/package-version.txt")"
 new_stage="$(mktemp -d "$root/out/windows-stage.XXXXXXXX")"
 trap 'rm -rf -- "$new_stage"' EXIT
 cmake --install "$build" --strip --prefix "$(cygpath -m "$new_stage")"
 
 bin="$new_stage/bin"
+bash "$root/packaging/verify-hardening.sh" windows "$bin/tarboedit.exe"
 share="$new_stage/share"
 pixbuf='gdk-pixbuf-2.0/2.10.0/loaders'
 mkdir -p "$new_stage/lib/$pixbuf" "$share/glib-2.0/schemas" "$share/icons" "$share/doc/runtime-notices"
@@ -65,7 +68,7 @@ cp "$prefix/lib/$pixbuf/"*.dll "$new_stage/lib/$pixbuf/"
 pending=("$bin/tarboedit.exe" "$bin/gdk-pixbuf-query-loaders.exe" "$new_stage/lib/$pixbuf/"*.dll)
 windows_dir="${SYSTEMROOT:-${SystemRoot:-C:\Windows}}"
 system32="$(cygpath -u "$windows_dir")/System32"
-declare -A included=()
+declare -A included=() system_imports=()
 for (( i=0; i<${#pending[@]}; i++ )); do
     imports="$(objdump -p "${pending[i]}" | awk '/DLL Name:/ {print $3}')"
     for dll in $imports; do
@@ -83,9 +86,44 @@ for (( i=0; i<${#pending[@]}; i++ )); do
         elif [[ "$key" != api-ms-win-* && "$key" != ext-ms-win-* && ! -f "$system32/$dll" ]]; then
             echo "Unresolved DLL import: $dll (from ${pending[i]})" >&2
             exit 1
+        else
+            system_imports["$key"]=1
         fi
     done
 done
+
+# Record only runtime DLLs actually shipped by this build. Keep paths relative
+# to {app}, using a deliberately restricted alphabet for the installer.
+(
+    shopt -s nullglob
+    for dll in "$bin/"*.dll "$new_stage/lib/$pixbuf/"*.dll; do
+        relative="${dll#"$new_stage"/}"
+        name="${relative##*/}"
+        if [[ ! "$name" =~ ^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*\.dll$ ]]; then
+            echo "Unexpected runtime DLL filename: $name" >&2
+            exit 1
+        fi
+        printf '%s\n' "${relative//\//\\}"
+    done
+) | LC_ALL=C sort > "$new_stage/runtime-dlls.txt"
+test -s "$new_stage/runtime-dlls.txt"
+
+# Inventory exact staged binaries and their originating UCRT64 package versions.
+# OS-provided DLLs are listed separately; they are not shipped in the installer.
+(
+    shopt -s nullglob
+    inventory_header
+    inventory_file bundled bin/tarboedit.exe "$bin/tarboedit.exe" TarboEdit "$version"
+    for file in "$bin/gdk-pixbuf-query-loaders.exe" "$bin/"*.dll "$new_stage/lib/$pixbuf/"*.dll; do
+        relative="${file#"$new_stage"/}"
+        owner="$(pacman -Qoq -- "$prefix/$relative")"
+        read -r package package_version <<< "$(pacman -Q -- "$owner")"
+        inventory_file bundled "$relative" "$file" "$package" "$package_version"
+    done
+    for name in "${!system_imports[@]}"; do
+        printf 'system-provided\t%s\tWindows\tunknown\t-\n' "$name"
+    done
+) > "$new_stage/runtime-dependencies.tsv"
 
 rm -rf -- "$stage"
 mv -- "$new_stage" "$stage"
