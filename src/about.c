@@ -5,6 +5,7 @@
 
 #include "dialog-chrome.h"
 #include "about.h"
+#include "festive.h"
 
 #define RESOURCE_ROOT "/org/tarboedit/TarboEdit"
 
@@ -234,7 +235,7 @@ static gboolean animate_about(GtkWidget *widget, GdkFrameClock *clock, gpointer 
 }
 
 /* Show the application information and cat image. */
-void show_about_dialog(GtkWindow *parent)
+void show_about_dialog(GtkWindow *parent, gboolean festive)
 {
     GtkWidget *dialog = gtk_dialog_new_with_buttons("About " TARBOEDIT_NAME, parent,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -257,6 +258,8 @@ void show_about_dialog(GtkWindow *parent)
     gtk_grid_attach(GTK_GRID(grid), details, 0, 0, 1, 1);
 
     GtkWidget *cat = gtk_image_new_from_resource(RESOURCE_ROOT "/cat.png");
+    if (festive)
+        cat = festive_cat_overlay(cat);
     gtk_widget_set_halign(cat, GTK_ALIGN_END);
     gtk_widget_set_valign(cat, GTK_ALIGN_START);
     gtk_grid_attach(GTK_GRID(grid), cat, 1, 0, 1, 1);

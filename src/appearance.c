@@ -3,6 +3,7 @@
  * Private state is shared through editor-private.h; session services use session.h.
  */
 #include "appearance.h"
+#include "festive.h"
 #include "session.h"
 #include "dialog-chrome.h"
 #include "profile.h"
@@ -514,7 +515,12 @@ char *appearance_build_css(Preferences *preferences, gboolean dark)
         "  background-image: none; background-color: @tarbo_header_bg; color: @tarbo_header_fg;"
         "  border-color: @tarbo_stroke; box-shadow: none; text-shadow: none;"
         "}"
+#ifdef G_OS_WIN32
+        /* Match the taller Linux header proportions at Windows DPI settings. */
+        "headerbar.tarbo-header { min-height: 34px; padding: 0 6px; }"
+#else
         "headerbar.tarbo-header { min-height: 26px; padding: 0 6px; }"
+#endif
         "headerbar.tarbo-header .title { font-weight: bold; margin: 0; padding: 0; }"
         "headerbar.tarbo-header button {"
         "  min-height: 18px; min-width: 18px; padding: 1px 3px; margin: 0;"
@@ -526,6 +532,10 @@ char *appearance_build_css(Preferences *preferences, gboolean dark)
         "  background-image: none; background-color: transparent; border-color: transparent;"
         "  box-shadow: none;"
         "}"
+#ifdef G_OS_WIN32
+        "headerbar.tarbo-header button.titlebutton { min-height: 22px; min-width: 22px; }"
+        "headerbar.tarbo-header button.titlebutton image { -gtk-icon-transform: scale(1.2); }"
+#endif
         ".tarbo-toolbar button, .tarbo-status button, dialog button, headerbar.tarbo-header button:not(.titlebutton),"
         "dialog entry, dialog check {"
         "  background-image: none; background-color: @tarbo_control; color: @tarbo_text;"
@@ -681,6 +691,18 @@ static void apply_chrome(Editor *editor, gboolean dark)
         g_warning("Could not load TarboEdit window colours: %s", error->message);
 }
 
+/* Re-evaluate local dates on launch, preference changes and while open. */
+static gboolean refresh_festive(gpointer data)
+{
+    Editor *editor = data;
+    gboolean enabled = festive_enabled(preferences_key_file(editor->preferences));
+    festive_header_set(GTK_WIDGET(editor->header), enabled);
+    GAction *action = g_action_map_lookup_action(G_ACTION_MAP(editor->window), "festive");
+    if (action)
+        g_simple_action_set_state(G_SIMPLE_ACTION(action), g_variant_new_boolean(enabled));
+    return G_SOURCE_CONTINUE;
+}
+
 /*
  * Apply saved theme, window controls, and visibility settings to the live
  * window.
@@ -693,6 +715,7 @@ void apply_appearance(Editor *editor)
     g_autofree char *layout = g_key_file_get_string(preferences_key_file(editor->preferences), "Appearance", "Buttons", NULL);
     gtk_header_bar_set_decoration_layout(editor->header, layout);
     apply_chrome(editor, dark);
+    refresh_festive(editor);
 
     gboolean show_toolbar = preference_enabled(editor, "Toolbar", TRUE);
     const char *title = show_toolbar ? TARBOEDIT_WINDOW_TITLE :
@@ -760,6 +783,8 @@ static void change_view_setting(GSimpleAction *action, GVariant *value, gpointer
     if (g_str_equal(name, "appearance-mode")) {
         g_key_file_set_boolean(preferences_key_file(editor->preferences), "Appearance", "Dark",
                                g_str_equal(g_variant_get_string(value, NULL), "dark"));
+    } else if (g_str_equal(name, "festive")) {
+        festive_set_enabled(preferences_key_file(editor->preferences), g_variant_get_boolean(value));
     } else if (g_str_equal(name, "editor-font")) {
         gboolean use_mode7 = g_str_equal(g_variant_get_string(value, NULL), "mode7");
         if (use_mode7 && !load_mode7(editor)) {
@@ -1099,6 +1124,9 @@ GMenu *build_view_menu(Editor *editor)
     g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(colour));
     add_view_choice(header, "Title Bar Background…", "win.header-colour", "HeaderBackground");
     add_view_choice(header, "Title Bar Text and Icons…", "win.header-colour", "HeaderForeground");
+    add_view_action(editor, "festive", NULL,
+        g_variant_new_boolean(festive_enabled(preferences_key_file(editor->preferences))));
+    g_menu_append(header, "Festive", "win.festive");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(header));
     g_menu_append_section(menu, NULL, G_MENU_MODEL(visibility));
     return menu;
@@ -1111,6 +1139,7 @@ void appearance_init_window(Editor *editor)
     gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(editor->window),
         GTK_STYLE_PROVIDER(editor->css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
+    editor->festive_clock = g_timeout_add_seconds(60, refresh_festive, editor);
     editor->zoom_index = ZOOM_DEFAULT;
     editor->zoom_css = gtk_css_provider_new();
     gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(editor->window),
@@ -1145,6 +1174,10 @@ void appearance_attach_document_zoom(Document *doc)
 /* Detach and release only the two window appearance providers. */
 void appearance_clear_window(Editor *editor, GtkWidget *widget)
 {
+    if (editor->festive_clock) {
+        g_source_remove(editor->festive_clock);
+        editor->festive_clock = 0;
+    }
     gtk_style_context_remove_provider_for_screen(gtk_widget_get_screen(widget), GTK_STYLE_PROVIDER(editor->css));
     gtk_style_context_remove_provider_for_screen(gtk_widget_get_screen(widget), GTK_STYLE_PROVIDER(editor->zoom_css));
     g_clear_object(&editor->zoom_css);

@@ -69,7 +69,7 @@ add_executable(tarboedit
     src/editor.c
     src/tabs.c src/tab-layout.c src/file-drop.c
     src/session.c src/session-storage.c src/file-io.c src/textfile.c src/bounded-file.c
-    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c
+    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c src/festive.c
     src/spell-check.c src/spell-dictionary.c src/editor-toast.c
     src/dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c
     src/folding.c src/folding-limits.c src/hover-menu.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c src/search.c src/search-engine.c src/search-worker.c
@@ -172,7 +172,7 @@ if(TARBOEDIT_BUILD_TESTS)
     add_executable(tarboedit-test-profile-safety tests/test-profile-safety.c src/profile-safety.c)
     add_executable(tarboedit-test-search tests/test-search.c src/search-engine.c src/search-worker.c)
     add_executable(tarboedit-test-preferences tests/test-preferences.c src/preferences.c src/bounded-file.c)
-    add_executable(tarboedit-test-appearance tests/test-appearance.c src/appearance.c src/preferences.c src/dialog-chrome.c src/bounded-file.c)
+    add_executable(tarboedit-test-appearance tests/test-appearance.c src/appearance.c src/preferences.c src/dialog-chrome.c src/bounded-file.c src/festive.c)
     target_compile_definitions(tarboedit-test-appearance PRIVATE TARBOEDIT_VERSION="${tarboedit_version}")
     if(WIN32)
         target_link_libraries(tarboedit-test-appearance PRIVATE gdi32)

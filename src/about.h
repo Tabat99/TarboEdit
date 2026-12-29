@@ -7,7 +7,7 @@
 
 #define TARBOEDIT_NAME "TarboEdit"
 /* Show the application information and cat image. */
-void show_about_dialog(GtkWindow *parent);
+void show_about_dialog(GtkWindow *parent, gboolean festive);
 
 /* Present the embedded licence in its own dialog. */
 void show_license_dialog(GtkWindow *parent);

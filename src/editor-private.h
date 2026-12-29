@@ -33,6 +33,7 @@ typedef struct {
     GtkWidget *line_ending_button;
     GtkCssProvider *css;
     GtkCssProvider *zoom_css;
+    guint festive_clock;
     int zoom_index;
     double zoom_scroll;
     GtkSourceLanguageManager *languages;

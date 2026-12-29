@@ -17,6 +17,7 @@
 #include "file-defaults.h"
 #endif
 #include "about.h"
+#include "festive.h"
 #include "folding.h"
 #include "hover-menu.h"
 #include "line-ops.h"
@@ -416,7 +417,7 @@ static void activate_action(GSimpleAction *action, GVariant *parameter, gpointer
     } else if (g_str_equal(name, "additional-licensing")) {
         show_additional_licensing_dialog(window(editor));
     } else if (g_str_equal(name, "about")) {
-        show_about_dialog(window(editor));
+        show_about_dialog(window(editor), festive_enabled(preferences_key_file(editor->preferences)));
     } else if (g_str_equal(name, "edit-profiles")) {
         if (!editor->generated_profiles)
             editor_show_error(editor, "Could not start the profile editor", TARBOEDIT_NAME " needs a writable temporary directory to load profiles.");
