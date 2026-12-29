@@ -11,12 +11,14 @@
 #ifdef G_OS_WIN32
 #define SNOWMAN_MAX_SCALE 1.2
 #define SNOWMAN_HALF_WIDTH 18
+#define PINES_HALF_WIDTH 27
 #else
 #define SNOWMAN_MAX_SCALE 1.0
 #define SNOWMAN_HALF_WIDTH 15
+#define PINES_HALF_WIDTH 22
 #endif
-#define SNOWMAN_EDGE_GAP 12
-#define SNOWMAN_CONTENT_GAP 6
+#define DECORATION_EDGE_GAP 12
+#define DECORATION_CONTENT_GAP 6
 
 static int date_value(GKeyFile *prefs, const char *key, int fallback)
 {
@@ -80,7 +82,7 @@ typedef struct {
     gboolean enabled;
     guint timer;
     gint64 start;
-    int snowman_x;
+    int snowman_x, pines_x;
 } Snow;
 
 static void stop_snow(Snow *snow)
@@ -166,8 +168,18 @@ typedef struct {
     GtkWidget *header;
     cairo_t *cr;
     int width, height;
-    cairo_region_t *snowman_slots;
+    cairo_region_t *snowman_slots, *pines_slots;
+    int title_left, title_right;
 } SnowClip;
+
+static void reserve_content(cairo_region_t *slots, int x, int width, int half_width)
+{
+    if (slots) {
+        const int gap = half_width + DECORATION_CONTENT_GAP;
+        cairo_rectangle_int_t reserved = {x - gap, 0, width + 2 * gap, 1};
+        cairo_region_subtract_rectangle(slots, &reserved);
+    }
+}
 
 static void protect_content(GtkWidget *child, gpointer data)
 {
@@ -179,12 +191,13 @@ static void protect_content(GtkWidget *child, gpointer data)
         if (!gtk_widget_translate_coordinates(child, clip->header, 0, 0, &x, &y))
             return;
         int width = gtk_widget_get_allocated_width(child);
-        /* Remove centres whose snowman would touch this title or control. */
-        if (clip->snowman_slots) {
-            const int gap = SNOWMAN_HALF_WIDTH + SNOWMAN_CONTENT_GAP;
-            cairo_rectangle_int_t reserved = {x - gap, 0, width + 2 * gap, 1};
-            cairo_region_subtract_rectangle(clip->snowman_slots, &reserved);
+        /* Track the title separately from buttons; reserve clearance for both decorations. */
+        if (GTK_IS_LABEL(child) && width > 0) {
+            clip->title_left = MIN(clip->title_left, CLAMP(x, 0, clip->width));
+            clip->title_right = MAX(clip->title_right, CLAMP(x + width, 0, clip->width));
         }
+        reserve_content(clip->snowman_slots, x, width, SNOWMAN_HALF_WIDTH);
+        reserve_content(clip->pines_slots, x, width, PINES_HALF_WIDTH);
         cairo_rectangle(clip->cr, 0, 0, clip->width, clip->height);
         cairo_rectangle(clip->cr, x - 1, y - 1, width + 2,
                         gtk_widget_get_allocated_height(child) + 2);
@@ -198,7 +211,7 @@ static void protect_content(GtkWidget *child, gpointer data)
 
 /* Pick uniformly from the available horizontal space, keeping the chosen
  * position until a resize or title/control change makes it unsuitable. */
-static int choose_snowman_x(cairo_region_t *slots, int previous)
+static int choose_decoration_x(cairo_region_t *slots, int previous)
 {
     if (!slots || cairo_region_status(slots) != CAIRO_STATUS_SUCCESS)
         return 0;
@@ -220,6 +233,57 @@ static int choose_snowman_x(cairo_region_t *slots, int previous)
         offset -= rect.width;
     }
     return 0;
+}
+
+static cairo_region_t *decoration_slots(int w, int h, int half_width)
+{
+    const int edge = half_width + DECORATION_EDGE_GAP;
+    cairo_rectangle_int_t bounds = {edge, 0, w - 2 * edge, 1};
+    return h >= 22 && bounds.width > 0 ? cairo_region_create_rectangle(&bounds) : NULL;
+}
+
+/* Prefer a pair of positions on opposite sides of the actual title. If
+ * neither pairing fits, retain just the snowman as in the original design. */
+static void place_decorations(Snow *snow, SnowClip *clip)
+{
+    if (!clip->snowman_slots || !clip->pines_slots ||
+        clip->title_left >= clip->title_right) {
+        snow->snowman_x = choose_decoration_x(clip->snowman_slots, snow->snowman_x);
+        snow->pines_x = 0;
+        return;
+    }
+
+    /* Avoid extra region work during animation while both positions remain valid. */
+    if (snow->snowman_x && snow->pines_x &&
+        cairo_region_contains_point(clip->snowman_slots, snow->snowman_x, 0) &&
+        cairo_region_contains_point(clip->pines_slots, snow->pines_x, 0) &&
+        ((snow->snowman_x < clip->title_left && snow->pines_x >= clip->title_right) ||
+         (snow->pines_x < clip->title_left && snow->snowman_x >= clip->title_right)))
+        return;
+
+    cairo_rectangle_int_t left = {0, 0, clip->title_left, 1};
+    cairo_rectangle_int_t right = {clip->title_right, 0, clip->width - clip->title_right, 1};
+    cairo_rectangle_int_t middle = {clip->title_left, 0, clip->title_right - clip->title_left, 1};
+    cairo_region_t *left_pines = cairo_region_copy(clip->pines_slots);
+    cairo_region_t *right_pines = cairo_region_copy(clip->pines_slots);
+    cairo_region_intersect_rectangle(left_pines, &left);
+    cairo_region_intersect_rectangle(right_pines, &right);
+
+    cairo_region_t *paired = cairo_region_copy(clip->snowman_slots);
+    cairo_region_subtract_rectangle(paired, &middle);
+    if (cairo_region_is_empty(right_pines))
+        cairo_region_subtract_rectangle(paired, &left);
+    if (cairo_region_is_empty(left_pines))
+        cairo_region_subtract_rectangle(paired, &right);
+
+    int x = choose_decoration_x(paired, snow->snowman_x);
+    snow->pines_x = x ? choose_decoration_x(x < clip->title_left ? right_pines : left_pines,
+                                          snow->pines_x) : 0;
+    snow->snowman_x = x ? x : choose_decoration_x(clip->snowman_slots, snow->snowman_x);
+
+    cairo_region_destroy(paired);
+    cairo_region_destroy(left_pines);
+    cairo_region_destroy(right_pines);
 }
 
 static void draw_snowman(cairo_t *cr, int x, int h)
@@ -272,7 +336,62 @@ static void draw_snowman(cairo_t *cr, int x, int h)
     cairo_restore(cr);
 }
 
-/* Small deterministic drifts; only snowman placement uses randomness. */
+/* Draw three overlapping, snow-laden evergreen branch tiers from bottom to top. */
+static void draw_pine(cairo_t *cr, double x, double size)
+{
+    cairo_save(cr);
+    cairo_translate(cr, x, 0);
+    cairo_scale(cr, size, size);
+    cairo_rectangle(cr, -1.15, -5, 2.3, 5);
+    cairo_set_source_rgb(cr, 0.39, 0.24, 0.13);
+    cairo_fill(cr);
+
+    for (int tier = 0; tier < 3; ++tier) {
+        double base = -3.5 - 6.0 * tier;
+        double tip = base - 9.2;
+        double r = 8.0 - 2.1 * tier;
+        cairo_move_to(cr, 0, tip);
+        cairo_curve_to(cr, -r * 0.24, tip + 3, -r * 0.62, base - 3, -r, base);
+        cairo_curve_to(cr, -r * 0.55, base - 0.6, -r * 0.38, base + 1.3, 0, base + 0.1);
+        cairo_curve_to(cr, r * 0.38, base + 1.3, r * 0.55, base - 0.6, r, base);
+        cairo_curve_to(cr, r * 0.62, base - 3, r * 0.24, tip + 3, 0, tip);
+        cairo_close_path(cr);
+        cairo_set_source_rgb(cr, 0.13, 0.38 + tier * 0.055, 0.27 + tier * 0.04);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, 0.08, 0.26, 0.18);
+        cairo_set_line_width(cr, 0.45);
+        cairo_stroke(cr);
+
+        /* Rounded, irregular snow caps follow the slope of each branch. */
+        cairo_move_to(cr, 0, tip - 0.3);
+        cairo_curve_to(cr, -r * 0.2, tip + 2.0, -r * 0.6, base - 3.3, -r * 0.85, base - 1.2);
+        cairo_curve_to(cr, -r * 0.68, base - 0.45, -r * 0.46, base - 2.3, -r * 0.30, base - 2.0);
+        cairo_curve_to(cr, -r * 0.10, base - 1.5, -r * 0.08, base - 3.1, r * 0.08, base - 2.8);
+        cairo_curve_to(cr, r * 0.28, base - 2.1, r * 0.52, base - 2.9, r * 0.76, base - 1.3);
+        cairo_curve_to(cr, r * 0.65, base - 3.2, r * 0.22, tip + 2.1, 0, tip - 0.3);
+        cairo_close_path(cr);
+        cairo_set_source_rgb(cr, 0.96, 0.985, 1.0);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, 0.60, 0.76, 0.84);
+        cairo_set_line_width(cr, 0.4);
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
+static void draw_pines(cairo_t *cr, int x, int h)
+{
+    double scale = MIN(SNOWMAN_MAX_SCALE, (h - 5.0) / 25.0);
+    cairo_save(cr);
+    cairo_translate(cr, x, h - 2);
+    cairo_scale(cr, scale, scale);
+    draw_pine(cr, -12, 0.72);
+    draw_pine(cr, 13, 0.84);
+    draw_pine(cr, 0, 1.0);
+    cairo_restore(cr);
+}
+
+/* Small deterministic drifts; only decoration placement uses randomness. */
 static gboolean draw_snow(GtkWidget *header, cairo_t *cr, gpointer data)
 {
     Snow *snow = data;
@@ -307,15 +426,15 @@ static gboolean draw_snow(GtkWidget *header, cairo_t *cr, gpointer data)
     cairo_set_line_width(cr, 0.65);
     cairo_stroke(cr);
 
-    const int edge = SNOWMAN_HALF_WIDTH + SNOWMAN_EDGE_GAP;
-    cairo_rectangle_int_t slots = {edge, 0, w - 2 * edge, 1};
-    cairo_region_t *available = h >= 22 && slots.width > 0 ?
-        cairo_region_create_rectangle(&slots) : NULL;
-    SnowClip clip = {header, cr, w, h, available};
+    SnowClip clip = {header, cr, w, h,
+        decoration_slots(w, h, SNOWMAN_HALF_WIDTH), decoration_slots(w, h, PINES_HALF_WIDTH),
+        w, 0};
     gtk_container_forall(GTK_CONTAINER(header), protect_content, &clip);
-    snow->snowman_x = choose_snowman_x(available, snow->snowman_x);
-    if (available)
-        cairo_region_destroy(available);
+    place_decorations(snow, &clip);
+    if (clip.snowman_slots)
+        cairo_region_destroy(clip.snowman_slots);
+    if (clip.pines_slots)
+        cairo_region_destroy(clip.pines_slots);
     guint64 ms = snow->start ? (guint64)((g_get_monotonic_time() - snow->start) / 1000) : 0;
     int count = CLAMP(w / 30, 5, 64);
     guint64 span = (guint64)(h + 8) * 10;
@@ -344,6 +463,8 @@ static gboolean draw_snow(GtkWidget *header, cairo_t *cr, gpointer data)
     }
     if (snow->snowman_x)
         draw_snowman(cr, snow->snowman_x, h);
+    if (snow->pines_x)
+        draw_pines(cr, snow->pines_x, h);
     cairo_restore(cr);
     return GDK_EVENT_PROPAGATE;
 }
@@ -366,7 +487,7 @@ void festive_header_set(GtkWidget *header, gboolean enabled)
     }
     if (snow->enabled != enabled) {
         snow->enabled = enabled;
-        snow->snowman_x = 0;
+        snow->snowman_x = snow->pines_x = 0;
         sync_snow(snow);
         gtk_widget_queue_draw(header);
     }
