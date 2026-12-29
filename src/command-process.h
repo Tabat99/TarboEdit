@@ -5,6 +5,8 @@
 #include <gio/gio.h>
 
 #define COMMAND_HOST_OPTION "--tarboedit-command-host"
+/* The command host supplies this trusted, absolute system executable path. */
+#define COMMAND_WINDOWS_PREAMBLE "@\"%TARBOEDIT_SYSTEM_CHCP%\" 65001 >nul\r\n@echo off\r\n"
 typedef struct _CommandProcess CommandProcess;
 
 /* The launcher must provide stdin and merged stdout/stderr pipes.

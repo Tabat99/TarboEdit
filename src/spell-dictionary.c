@@ -1,5 +1,6 @@
 /* Keep dictionary loading and word checking independent of GTK. */
 #include "spell-dictionary.h"
+#include "dictionary-lock.h"
 #include "bounded-file.h"
 #include <glib/gstdio.h>
 #include <string.h>
@@ -267,6 +268,9 @@ SpellDictionary *spell_dictionary_open(const char *root, const char *id, GError 
                        "This build does not include Hunspell.");
     return NULL;
 #else
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(root, ".dictionary-packs.lock", error);
+    if (!lock)
+        return NULL;
     g_autofree char *aff = NULL, *dic = NULL;
     if (!spell_pack_paths(root, id, &aff, &dic)) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
@@ -296,6 +300,30 @@ SpellDictionary *spell_dictionary_open(const char *root, const char *id, GError 
         return NULL;
     }
 
+    /* The header is a sizing hint, not an exact count. Count nonblank
+     * entries with a word before any flags, allowing normal count drift.
+     * A header alone (or a severely truncated list) is not a dictionary. */
+    guint64 entries = 0;
+    const char *line = strchr(end, '\n');
+    if (line) {
+        for (++line; *line;) {
+            const char *next = strchr(line, '\n');
+            if (!next)
+                next = line + strlen(line);
+            const char *word = line;
+            while (word < next && (*word == ' ' || *word == '\t' || *word == '\r'))
+                ++word;
+            if (word < next && *word != '/' && !g_ascii_isspace(*word))
+                ++entries;
+            line = *next ? next + 1 : next;
+        }
+    }
+    if (!entries || entries > 1000000 || entries * 2 < count) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "The dictionary has no word entries or its word list is severely incomplete.");
+        return NULL;
+    }
+
     SpellDictionary *dict = g_new0(SpellDictionary, 1);
     dict->accepted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     dict->rejected = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -307,6 +335,8 @@ SpellDictionary *spell_dictionary_open(const char *root, const char *id, GError 
         spell_dictionary_free(dict);
         return NULL;
     }
+    /* All file contents are now private snapshots; release before parsing. */
+    g_clear_pointer(&lock, dictionary_lock_release);
     g_autofree char *temp = g_dir_make_tmp("tarboedit-spell-XXXXXX", error);
     if (!temp) {
         spell_dictionary_free(dict);

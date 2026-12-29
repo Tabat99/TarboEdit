@@ -1,6 +1,7 @@
 #include "dictionary-manager.h"
 #include "dictionary-archive.h"
 #include "dictionary-changes.h"
+#include "dictionary-lock.h"
 #include "spell-dictionary.h"
 #include "dialog-chrome.h"
 #include <glib/gstdio.h>
@@ -110,7 +111,9 @@ static gboolean edit_changes(Editor *editor, GtkWindow *parent, const char *id, 
                 break;
             }
         }
-        if (valid && dictionary_changes_save(editor->config_dir, id, edited, &local))
+        g_autoptr(GHashTable) saved = valid ? dictionary_changes_update(editor->config_dir, id,
+            preferences_key_file(editor->preferences), rules, edited, DICTIONARY_CHANGES_REPLACE, &local) : NULL;
+        if (saved)
             break;
         editor_show_error(editor, "Could not save changes", local ? local->message : "Invalid rules.");
         if (!editor->window)
@@ -172,9 +175,11 @@ static gboolean import_changes(Editor *editor, GtkWindow *parent, const char *id
         return TRUE;
     if (response == 3 && !confirm(parent, "Replace all user changes?", "Existing changes for this language will be replaced."))
         return TRUE;
-    g_autoptr(GHashTable) merged = response == 3 ? dictionary_changes_copy(incoming) :
-        dictionary_changes_merge(old, incoming, response == 2, error);
-    return merged && dictionary_changes_save(editor->config_dir, id, merged, error);
+    DictionaryChangesMode mode = response == 3 ? DICTIONARY_CHANGES_REPLACE :
+        (response == 2 ? DICTIONARY_CHANGES_MERGE_IMPORTED : DICTIONARY_CHANGES_MERGE_EXISTING);
+    g_autoptr(GHashTable) merged = dictionary_changes_update(editor->config_dir, id,
+        preferences_key_file(editor->preferences), old, incoming, mode, error);
+    return merged != NULL;
 }
 
 static void append_locale(GtkComboBoxText *combo, const char *root, const char *id)
@@ -407,14 +412,18 @@ void dictionary_manager_show(Editor *editor, const char *root, const char *selec
         } else if (response == EDIT_CHANGES) {
             ok = edit_changes(editor, GTK_WINDOW(dialog), id, &error);
         } else if (response == RESET_CHANGES) {
-            if (confirm(GTK_WINDOW(dialog), "Reset user dictionary changes?", "All personal rules for this language will be removed, but the base dictionary will remain."))
-            {
+            g_autoptr(GHashTable) before = load(editor, id, &error);
+            if (!before)
+                ok = FALSE;
+            else if (confirm(GTK_WINDOW(dialog), "Reset user dictionary changes?", "All personal rules for this language will be removed, but the base dictionary will remain.")) {
                 g_autoptr(GHashTable) empty = dictionary_changes_new();
-                ok = dictionary_changes_save(editor->config_dir, id, empty, &error);
+                g_autoptr(GHashTable) saved = dictionary_changes_update(editor->config_dir, id,
+                    preferences_key_file(editor->preferences), before, empty, DICTIONARY_CHANGES_REPLACE, &error);
+                ok = saved != NULL;
             }
         } else if (response == OPEN_FOLDER) {
-            if (g_mkdir_with_parents(owned_root, 0700) != 0) {
-                g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "Could not create dictionary folder.");
+            g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(owned_root, ".dictionary-packs.lock", &error);
+            if (!lock) {
                 ok = FALSE;
             } else {
                 for (guint i = 0; i < SPELL_PACK_COUNT; ++i) {
@@ -424,6 +433,7 @@ void dictionary_manager_show(Editor *editor, const char *root, const char *selec
                         ok = FALSE; break;
                     }
                 }
+                g_clear_pointer(&lock, dictionary_lock_release);
                 if (ok) {
                     g_autofree char *uri = g_filename_to_uri(owned_root, NULL, &error);
                     ok = uri && gtk_show_uri_on_window(GTK_WINDOW(dialog), uri, GDK_CURRENT_TIME, &error);

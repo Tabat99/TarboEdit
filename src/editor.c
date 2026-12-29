@@ -4,6 +4,12 @@
  * recovery, appearance and preferences are handled by their own modules.
  */
 
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
+#endif
 #include <glib/gstdio.h>
 
 #include "editor-private.h"
@@ -981,6 +987,16 @@ static void application_open(GApplication *application, GFile **files, gint coun
  */
 int main(int argc, char **argv)
 {
+#ifdef G_OS_WIN32
+    /* Restrict subsequent default DLL searches before GTK or worker startup.
+     * The packaged runtime is beside the executable; Windows DLLs are in System32.
+     * This cannot change the loader's initial import resolution before main(). */
+    if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        g_printerr("Could not secure the Windows DLL search path (Windows error %lu).\n",
+                   (unsigned long)GetLastError());
+        return 125;
+    }
+#endif
     if (argc == 2 && g_str_equal(argv[1], SEARCH_WORKER_OPTION))
         return search_worker_main();
     if (argc > 1 && g_str_equal(argv[1], COMMAND_HOST_OPTION))

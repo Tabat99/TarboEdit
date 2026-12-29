@@ -3,10 +3,17 @@
 param(
     [switch]$InstallDependencies, # Retained for existing invocations. Dependencies are now automatic.
     [string]$MsysRoot = 'C:\msys64',
-    [string]$InnoCompiler = $env:INNO_SETUP_COMPILER
+    [string]$InnoCompiler = $env:INNO_SETUP_COMPILER,
+    [switch]$ScanDependencies
 )
 
 $ErrorActionPreference = 'Stop'
+$ScanRequested = $ScanDependencies -or ($env:TARBOEDIT_SECURITY_SCAN -eq '1')
+if ($ScanRequested) {
+    $Syft = Get-Command syft.exe -ErrorAction SilentlyContinue
+    $Grype = Get-Command grype.exe -ErrorAction SilentlyContinue
+    if (-not $Syft -or -not $Grype) { throw 'Security scan requested: install Syft and Grype and put them on PATH.' }
+}
 # Install one exact package from WinGet and surface installer failures.
 function Install-WindowsDependency([string]$Id, [string[]]$Extra = @()) {
     $WinGet = Get-Command winget.exe -ErrorAction SilentlyContinue
@@ -79,4 +86,23 @@ $Installer = Join-Path $Output "TarboEdit-$Version-Windows-x86_64-Setup.exe"
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Installer -PathType Leaf)) {
     throw 'Inno Setup did not produce the installer.'
 }
-Write-Host "Created $Installer"
+# Hash the completed installer, not the intermediate PE. The sidecar contains
+# only its basename, so it can be checked after moving the release.
+$Digest = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
+"$Digest  $([IO.Path]::GetFileName($Installer))" | Set-Content -LiteralPath "$Installer.sha256" -Encoding ascii
+Copy-Item -LiteralPath (Join-Path $Stage 'runtime-dependencies.tsv') -Destination "$Installer.dependencies.tsv" -Force
+$Sbom = "$Installer.sbom.cdx.json"
+$Findings = "$Installer.vulnerabilities.json"
+Remove-Item -LiteralPath $Sbom, $Findings -ErrorAction SilentlyContinue
+if ($ScanRequested) {
+    & $Syft.Source scan "dir:$Stage" -o "cyclonedx-json=$Sbom"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Sbom -PathType Leaf)) {
+        throw 'Could not generate the staged runtime SBOM.'
+    }
+    # PowerShell 5's redirection writes UTF-16. Write UTF-8 JSON explicitly.
+    & $Grype.Source "sbom:$Sbom" -o json --fail-on high | Set-Content -LiteralPath $Findings -Encoding utf8
+    if ($LASTEXITCODE -ne 0) {
+        throw "Dependency scan failed or found high/critical vulnerabilities. Review $Findings before distributing the installer."
+    }
+}
+Write-Host "Created $Installer and release metadata"

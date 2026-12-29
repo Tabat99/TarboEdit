@@ -563,7 +563,7 @@ static CommandProcess *spawn_command(CommandRun *run, GFile *file, const char *c
     if (!run->directory)
         return NULL;
     run->script = g_build_filename(run->directory, "commands.cmd", NULL);
-    g_autoptr(GString) script = g_string_new("@chcp 65001 >nul\r\n@echo off\r\n");
+    g_autoptr(GString) script = g_string_new(COMMAND_WINDOWS_PREAMBLE);
     for (const char *p = command; *p; ++p) {
         if (*p == '\n' && (p == command || p[-1] != '\r'))
             g_string_append_c(script, '\r');

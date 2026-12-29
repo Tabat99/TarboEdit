@@ -276,6 +276,14 @@ int command_process_host_main(int argc, char **argv)
         failure = ERROR_PATH_NOT_FOUND;
         goto cleanup;
     }
+    /* Never search the document directory (or PATH) for our own chcp.
+     * Supply the system path to the batch file, overriding inherited values. */
+    lstrcatW(application, L"\\chcp.com");
+    if (!SetEnvironmentVariableW(L"TARBOEDIT_SYSTEM_CHCP", application)) {
+        failure = GetLastError();
+        goto cleanup;
+    }
+    application[length] = L'\0';
     lstrcatW(application, L"\\cmd.exe");
     WCHAR line[] = L"cmd.exe /D /Q /V:OFF /C %TARBOEDIT_COMMAND_SCRIPT%";
     startup.StartupInfo.cb = sizeof startup;

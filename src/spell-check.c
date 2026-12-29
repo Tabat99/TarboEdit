@@ -503,9 +503,12 @@ static void word_action(GtkMenuItem *item, gpointer data)
         Editor *editor = doc->editor;
         const char *id = slot_id(state(sd->doc->editor), sd->pack);
         g_autoptr(GError) error = NULL;
-        g_autoptr(GHashTable) rules = dictionary_changes_load(editor->config_dir, id, settings(editor), &error);
-        if (!rules || !dictionary_changes_set(rules, a->word, DICTIONARY_ACCEPT, &error) ||
-            !dictionary_changes_save(editor->config_dir, id, rules, &error)) {
+        g_autoptr(GHashTable) incoming = dictionary_changes_new();
+        g_autoptr(GHashTable) rules = NULL;
+        if (dictionary_changes_set(incoming, a->word, DICTIONARY_ACCEPT, &error))
+            rules = dictionary_changes_update(editor->config_dir, id, settings(editor),
+                NULL, incoming, DICTIONARY_CHANGES_MERGE_IMPORTED, &error);
+        if (!rules) {
             editor_show_error(editor, "Could not save personal dictionary", error ? error->message : "Invalid rule.");
             return;
         }

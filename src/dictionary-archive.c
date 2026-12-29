@@ -1,5 +1,6 @@
 /* ZIP containers contain data only. Never pass archive paths to an extractor. */
 #include "dictionary-archive.h"
+#include "dictionary-lock.h"
 #include "dictionary-changes.h"
 #include "spell-dictionary.h"
 #include "bounded-file.h"
@@ -321,13 +322,19 @@ static gboolean path_contents(const char *path, gboolean *exists, gboolean *has_
     return TRUE;
 }
 
-gboolean dictionary_archive_pack_has_files(const char *root, const char *id, gboolean *has_files, GError **error)
+static gboolean pack_has_files_unlocked(const char *root, const char *id, gboolean *has_files, GError **error)
 {
     if (!spell_pack_known(id))
         return invalid(error, "Unknown dictionary language.");
     g_autofree char *target = g_build_filename(root, id, NULL);
     gboolean exists;
     return path_contents(target, &exists, has_files, error);
+}
+
+gboolean dictionary_archive_pack_has_files(const char *root, const char *id, gboolean *has_files, GError **error)
+{
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(root, ".dictionary-packs.lock", error);
+    return lock && pack_has_files_unlocked(root, id, has_files, error);
 }
 
 /* Detect a complete, correctly named pair rather than the file name of the
@@ -431,7 +438,7 @@ static void restore_pack(DictionaryPackImport *pack, GError **error)
     }
 }
 
-gboolean dictionary_archive_commit_pack(DictionaryPackImport *pack, gboolean allow_replace, GError **error)
+static gboolean commit_unlocked(DictionaryPackImport *pack, gboolean allow_replace, GError **error)
 {
     if (!pack || pack->committed || pack->preserve)
         return invalid(error, "No validated dictionary ready to install.");
@@ -469,6 +476,15 @@ gboolean dictionary_archive_commit_pack(DictionaryPackImport *pack, gboolean all
     return TRUE;
 }
 
+gboolean dictionary_archive_commit_pack(DictionaryPackImport *pack, gboolean allow_replace, GError **error)
+{
+    if (!pack)
+        return invalid(error, "No validated dictionary ready to install.");
+    g_autofree char *root = g_path_get_dirname(pack->target);
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(root, ".dictionary-packs.lock", error);
+    return lock && commit_unlocked(pack, allow_replace, error);
+}
+
 gboolean dictionary_archive_import_pack(const char *root, const char *id, const char *zip, GError **error)
 {
     if (!spell_pack_known(id))
@@ -492,6 +508,9 @@ gboolean dictionary_archive_provision_pack(const char *root, const char *id,
     if (!spell_dictionary_supported())
         return TRUE;
 
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(root, ".dictionary-packs.lock", error);
+    if (!lock)
+        return FALSE;
     g_autofree char *marker_name = g_strdup_printf(".bundled-%s", id);
     g_autofree char *marker_path = g_build_filename(root, marker_name, NULL);
     gboolean exists, has_files;
@@ -501,7 +520,7 @@ gboolean dictionary_archive_provision_pack(const char *root, const char *id,
         return TRUE;
 
     /* Preserve any existing pack, even a partial or customised one. */
-    if (!dictionary_archive_pack_has_files(root, id, &has_files, error))
+    if (!pack_has_files_unlocked(root, id, &has_files, error))
         return FALSE;
     if (!has_files) {
         gsize size;
@@ -515,7 +534,7 @@ gboolean dictionary_archive_provision_pack(const char *root, const char *id,
         if (!g_str_equal(pack->id, id))
             return invalid(error, "Bundled dictionary language mismatch.");
         /* No replacement is ever authorised by automatic provisioning. */
-        if (!dictionary_archive_commit_pack(pack, FALSE, error))
+        if (!commit_unlocked(pack, FALSE, error))
             return FALSE;
     }
     g_autoptr(GFile) marker = g_file_new_for_path(marker_path);
@@ -535,6 +554,9 @@ static gboolean add_disk(GHashTable *files, const char *path, const char *name, 
 }
 gboolean dictionary_archive_export_pack(const char *root, const char *id, const char *zip, GError **error)
 {
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(root, ".dictionary-packs.lock", error);
+    if (!lock)
+        return FALSE;
     g_autofree char *aff = NULL, *dic = NULL;
     if (!spell_pack_paths(root, id, &aff, &dic))
         return invalid(error, "Dictionary is not installed.");
@@ -571,6 +593,9 @@ gboolean dictionary_archive_delete_pack(const char *root, const char *id, GError
 {
     if (!spell_pack_known(id))
         return invalid(error, "Unknown dictionary language.");
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(root, ".dictionary-packs.lock", error);
+    if (!lock)
+        return FALSE;
     g_autofree char *target = g_build_filename(root, id, NULL);
     if (!g_file_test(target, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK))
         return TRUE;

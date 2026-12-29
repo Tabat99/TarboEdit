@@ -1,4 +1,5 @@
 #include "dictionary-changes.h"
+#include "dictionary-lock.h"
 #include "spell-dictionary.h"
 #include "bounded-file.h"
 #include <glib/gstdio.h>
@@ -47,7 +48,7 @@ static char *rule_path(const char *config, const char *id)
     return spell_pack_known(id) ? g_build_filename(config, "dictionary-changes", id, "changes.ini", NULL) : NULL;
 }
 
-gboolean dictionary_changes_save(const char *config, const char *id, GHashTable *rules, GError **error)
+static gboolean save_unlocked(const char *config, const char *id, GHashTable *rules, GError **error)
 {
     g_autofree char *path = rule_path(config, id);
     if (!path) {
@@ -81,7 +82,7 @@ gboolean dictionary_changes_save(const char *config, const char *id, GHashTable 
                                    NULL, NULL, error);
 }
 
-GHashTable *dictionary_changes_load(const char *config, const char *id, GKeyFile *legacy, GError **error)
+static GHashTable *load_unlocked(const char *config, const char *id, GKeyFile *legacy, GError **error)
 {
     g_autofree char *path = rule_path(config, id);
     if (!path) {
@@ -109,7 +110,7 @@ GHashTable *dictionary_changes_load(const char *config, const char *id, GKeyFile
                     !dictionary_changes_set(rules, word, DICTIONARY_ACCEPT, error))
                     return NULL;
             }
-            if (g_hash_table_size(rules) && !dictionary_changes_save(config, id, rules, error))
+            if (g_hash_table_size(rules) && !save_unlocked(config, id, rules, error))
                 return NULL;
         }
         return g_steal_pointer(&rules);
@@ -132,6 +133,58 @@ GHashTable *dictionary_changes_load(const char *config, const char *id, GKeyFile
             return NULL;
     }
     return g_steal_pointer(&rules);
+}
+
+/* Keep migrations and writes under the same lock. No modal dialog holds it. */
+GHashTable *dictionary_changes_load(const char *config, const char *id, GKeyFile *legacy, GError **error)
+{
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(config, ".dictionary-changes.lock", error);
+    return lock ? load_unlocked(config, id, legacy, error) : NULL;
+}
+
+gboolean dictionary_changes_save(const char *config, const char *id, GHashTable *rules, GError **error)
+{
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(config, ".dictionary-changes.lock", error);
+    return lock && save_unlocked(config, id, rules, error);
+}
+
+static gboolean rules_equal(GHashTable *a, GHashTable *b)
+{
+    if (g_hash_table_size(a) != g_hash_table_size(b))
+        return FALSE;
+    GHashTableIter iter;
+    gpointer word, rule;
+    g_hash_table_iter_init(&iter, a);
+    while (g_hash_table_iter_next(&iter, &word, &rule))
+        if (g_strcmp0(rule, g_hash_table_lookup(b, word)))
+            return FALSE;
+    return TRUE;
+}
+
+GHashTable *dictionary_changes_update(const char *config, const char *id, GKeyFile *legacy,
+                                    GHashTable *expected, GHashTable *incoming,
+                                    DictionaryChangesMode mode, GError **error)
+{
+    g_autoptr(DictionaryLock) lock = dictionary_lock_acquire(config, ".dictionary-changes.lock", error);
+    if (!lock)
+        return NULL;
+    g_autoptr(GHashTable) current = load_unlocked(config, id, legacy, error);
+    if (!current)
+        return NULL;
+    /* Full replacements (including edits and resets) must not overwrite
+     * anything changed since the user opened the dialog. */
+    if (mode == DICTIONARY_CHANGES_REPLACE &&
+        (!expected || !rules_equal(expected, current))) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
+            "Another instance changed this dictionary. Copy any unsaved edits, then close and reopen the dialog to review the latest rules.");
+        return NULL;
+    }
+    g_autoptr(GHashTable) result = mode == DICTIONARY_CHANGES_REPLACE ?
+        dictionary_changes_copy(incoming) :
+        dictionary_changes_merge(current, incoming, mode == DICTIONARY_CHANGES_MERGE_IMPORTED, error);
+    if (!result || !save_unlocked(config, id, result, error))
+        return NULL;
+    return g_steal_pointer(&result);
 }
 
 gboolean dictionary_changes_parse(GHashTable *rules, const char *text, gsize length,

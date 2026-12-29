@@ -71,7 +71,7 @@ add_executable(tarboedit
     src/session.c src/session-storage.c src/file-io.c src/textfile.c src/bounded-file.c
     src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c src/festive.c
     src/spell-check.c src/spell-dictionary.c src/editor-toast.c
-    src/dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c
+    src/dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c src/dictionary-lock.c
     src/folding.c src/folding-limits.c src/hover-menu.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c src/search.c src/search-engine.c src/search-worker.c
     src/language-picker.c src/profile.c src/profile-safety.c src/udl-import.c src/shell-commands.c src/command-process.c
     "${resources}")
@@ -97,8 +97,50 @@ else()
 endif()
 target_compile_definitions(tarboedit PRIVATE TARBOEDIT_VERSION="${tarboedit_version}")
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(tarboedit PRIVATE -Wall -Wextra -Wpedantic
-        $<$<CONFIG:Release>:-O2>)
+    target_compile_options(tarboedit PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic>"
+        $<$<AND:$<COMPILE_LANGUAGE:C>,$<CONFIG:Release>>:-O2>)
+endif()
+
+# Enable executable hardening on the supported Linux and UCRT64 toolchains.
+# Developer builds can opt out, but the installer scripts verify release binaries.
+option(TARBOEDIT_HARDENING "Enable executable security hardening" ON)
+if(TARBOEDIT_HARDENING AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "TarboEdit hardening requires GCC or Clang on this platform.")
+    endif()
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag(-fstack-protector-strong TARBOEDIT_STACK_PROTECTOR)
+    if(NOT TARBOEDIT_STACK_PROTECTOR)
+        message(FATAL_ERROR "The compiler does not support strong stack protection.")
+    endif()
+    target_compile_options(tarboedit PRIVATE $<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>)
+    # The MinGW driver also needs the flag at link time to select its runtime.
+    target_link_options(tarboedit PRIVATE -fstack-protector-strong)
+    if(WIN32)
+        target_link_options(tarboedit PRIVATE -Wl,--dynamicbase,--nxcompat)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_link_options(tarboedit PRIVATE -Wl,--high-entropy-va)
+        endif()
+    else()
+        include(CheckPIESupported)
+        check_pie_supported(LANGUAGES C OUTPUT_VARIABLE tarboedit_pie_error)
+        if(NOT CMAKE_C_LINK_PIE_SUPPORTED)
+            message(FATAL_ERROR "The linker does not support PIE: ${tarboedit_pie_error}")
+        endif()
+        set_property(TARGET tarboedit PROPERTY POSITION_INDEPENDENT_CODE TRUE)
+        target_link_options(tarboedit PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack)
+        # Fortify needs optimisation; level 2 works with older supported glibc.
+        # Respect stronger levels supplied by the build environment.
+        include(CheckCSourceCompiles)
+        check_c_source_compiles("#if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE < 2
+#error No fortification
+#endif
+int main(void) { return 0; }" TARBOEDIT_EXTERNAL_FORTIFY)
+        if(NOT TARBOEDIT_EXTERNAL_FORTIFY)
+            target_compile_options(tarboedit PRIVATE
+                "$<$<AND:$<COMPILE_LANGUAGE:C>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=2>")
+        endif()
+    endif()
 endif()
 
 # Optimise across C files when the release toolchain supports it.
@@ -147,9 +189,9 @@ endif()
 option(TARBOEDIT_BUILD_TESTS "Build TarboEdit regression tests" OFF)
 if(TARBOEDIT_BUILD_TESTS)
     enable_testing()
-    add_executable(tarboedit-test-dictionary-manager tests/test-dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c src/spell-dictionary.c src/bounded-file.c)
+    add_executable(tarboedit-test-dictionary-manager tests/test-dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c src/dictionary-lock.c src/spell-dictionary.c src/bounded-file.c)
     target_link_libraries(tarboedit-test-dictionary-manager PRIVATE PkgConfig::LIBARCHIVE)
-    add_executable(tarboedit-test-spell-dictionary tests/test-spell-dictionary.c src/spell-dictionary.c src/bounded-file.c)
+    add_executable(tarboedit-test-spell-dictionary tests/test-spell-dictionary.c src/spell-dictionary.c src/dictionary-lock.c src/bounded-file.c)
     add_executable(tarboedit-test-cupl-language tests/test-cupl-language.c)
     add_executable(tarboedit-test-asm65-language tests/test-asm65-language.c)
     add_executable(tarboedit-test-m68k-language tests/test-m68k-language.c)
@@ -211,6 +253,10 @@ if(TARBOEDIT_BUILD_TESTS)
         ENVIRONMENT "TARBOEDIT_TEST_LANGUAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/language-specs")
     add_test(NAME spell-dictionary COMMAND tarboedit-test-spell-dictionary)
     set_tests_properties(spell-dictionary PROPERTIES TIMEOUT 20)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_test(NAME release-metadata COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-release-metadata.sh" "${CMAKE_C_COMPILER}")
+        set_tests_properties(release-metadata PROPERTIES TIMEOUT 30)
+    endif()
     add_test(NAME command-process COMMAND tarboedit-test-command-process)
     add_test(NAME bounded-file COMMAND tarboedit-test-bounded-file)
     add_test(NAME bulk-edit COMMAND tarboedit-test-bulk-edit)
