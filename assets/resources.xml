@@ -3,6 +3,7 @@
 <gresources>
   <gresource prefix="/org/tarboedit/TarboEdit">
     <file alias="cat.png">assets/cat.png</file>
+    <file alias="festive.ini" compressed="true">assets/festive.ini</file>
     <file compressed="true">License.txt</file>
     <file alias="Mode7.txt" compressed="true">assets/Mode7.txt</file>
     <file alias="licenses/English-UK.txt" compressed="true">assets/licenses/English-UK.txt</file>
