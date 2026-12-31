@@ -1,5 +1,5 @@
 TarboEdit
-Copyright (C) 2026 mjd
+Copyright (C) 2026, 2027 mjd
 
 TarboEdit program is licensed under the GNU General Public
 License, version 3 or (at your option) any later version. See LICENSE.

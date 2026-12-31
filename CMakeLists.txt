@@ -51,7 +51,7 @@ set(resources "${CMAKE_CURRENT_BINARY_DIR}/tarboedit-resources.c")
 add_custom_command(OUTPUT "${resources}"
     COMMAND "${GLIB_COMPILE_RESOURCES}" --generate-source --sourcedir "${CMAKE_CURRENT_SOURCE_DIR}"
         --target "${resources}" "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources.xml"
-    DEPENDS assets/resources.xml assets/cat.png assets/mode7-smooth.ttf License.txt packaging/tarboedit.svg
+    DEPENDS assets/resources.xml assets/festive.ini assets/cat.png assets/mode7-smooth.ttf License.txt packaging/tarboedit.svg
         assets/Mode7.txt ${additional_licensing_files} ${bundled_dictionary_files}
         assets/language-specs/cupl.lang
         assets/language-specs/asm65-common.lang assets/language-specs/ca65.lang assets/language-specs/beebasm.lang assets/language-specs/asm6502caed.lang
@@ -69,7 +69,7 @@ add_executable(tarboedit
     src/editor.c
     src/tabs.c src/tab-layout.c src/file-drop.c
     src/session.c src/session-storage.c src/file-io.c src/textfile.c src/bounded-file.c
-    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c src/festive.c
+    src/appearance.c src/preferences.c src/dialog-chrome.c src/about.c src/easter-egg.c src/festive.c src/festive-schedule.c src/festive-art.c
     src/spell-check.c src/spell-dictionary.c src/editor-toast.c
     src/dictionary-manager.c src/dictionary-archive.c src/dictionary-changes.c src/dictionary-lock.c
     src/folding.c src/folding-limits.c src/hover-menu.c src/line-ops.c src/bulk-edit.c src/bulk-edit-buffer.c src/search.c src/search-engine.c src/search-worker.c
@@ -93,7 +93,7 @@ if(WIN32)
     target_link_libraries(tarboedit PRIVATE gdi32)
 else()
     pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig pangoft2)
-    target_link_libraries(tarboedit PRIVATE PkgConfig::FONTCONFIG)
+    target_link_libraries(tarboedit PRIVATE PkgConfig::FONTCONFIG m)
 endif()
 target_compile_definitions(tarboedit PRIVATE TARBOEDIT_VERSION="${tarboedit_version}")
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -214,18 +214,20 @@ if(TARBOEDIT_BUILD_TESTS)
     add_executable(tarboedit-test-profile-safety tests/test-profile-safety.c src/profile-safety.c)
     add_executable(tarboedit-test-search tests/test-search.c src/search-engine.c src/search-worker.c)
     add_executable(tarboedit-test-preferences tests/test-preferences.c src/preferences.c src/bounded-file.c)
-    add_executable(tarboedit-test-appearance tests/test-appearance.c src/appearance.c src/preferences.c src/dialog-chrome.c src/bounded-file.c src/festive.c)
+    add_executable(tarboedit-test-appearance tests/test-appearance.c src/appearance.c src/preferences.c src/dialog-chrome.c src/bounded-file.c src/festive.c src/festive-schedule.c src/festive-art.c)
+    add_executable(tarboedit-test-festive tests/test-festive.c src/festive-schedule.c src/festive-art.c)
     target_compile_definitions(tarboedit-test-appearance PRIVATE TARBOEDIT_VERSION="${tarboedit_version}")
     if(WIN32)
         target_link_libraries(tarboedit-test-appearance PRIVATE gdi32)
     else()
-        target_link_libraries(tarboedit-test-appearance PRIVATE PkgConfig::FONTCONFIG)
+        target_link_libraries(tarboedit-test-appearance PRIVATE PkgConfig::FONTCONFIG m)
+        target_link_libraries(tarboedit-test-festive PRIVATE m)
     endif()
     foreach(test_target
             tarboedit-test-spell-dictionary tarboedit-test-dictionary-manager tarboedit-test-cupl-language tarboedit-test-asm65-language tarboedit-test-m68k-language tarboedit-test-z80-language tarboedit-test-turbo-pascal-language
             tarboedit-test-command-process tarboedit-test-bounded-file tarboedit-test-tab-layout tarboedit-test-session-storage
             tarboedit-test-textfile tarboedit-test-search tarboedit-test-profile-safety tarboedit-test-folding-limits tarboedit-test-bulk-edit tarboedit-test-line-ops
-            tarboedit-test-preferences tarboedit-test-appearance)
+            tarboedit-test-preferences tarboedit-test-appearance tarboedit-test-festive)
         target_include_directories(${test_target} PRIVATE src)
         target_link_libraries(${test_target} PRIVATE PkgConfig::GTK_SOURCE)
         set_target_properties(${test_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -270,5 +272,8 @@ if(TARBOEDIT_BUILD_TESTS)
     add_test(NAME profile-safety COMMAND tarboedit-test-profile-safety)
     add_test(NAME preferences COMMAND tarboedit-test-preferences)
     add_test(NAME appearance COMMAND tarboedit-test-appearance)
+    add_test(NAME festive COMMAND tarboedit-test-festive)
+    set_tests_properties(festive PROPERTIES TIMEOUT 20
+        ENVIRONMENT "TARBOEDIT_TEST_FESTIVE_INI=${CMAKE_CURRENT_SOURCE_DIR}/assets/festive.ini")
     set_tests_properties(command-process bounded-file preferences search profile-safety PROPERTIES TIMEOUT 20)
 endif()
