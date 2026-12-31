@@ -14,6 +14,17 @@
 
 #define TARBOEDIT_WINDOW_TITLE TARBOEDIT_NAME " " TARBOEDIT_VERSION
 
+typedef enum {
+    TOOLBAR_FILE,
+    TOOLBAR_EDIT,
+    TOOLBAR_VIEW,
+    TOOLBAR_LANGUAGES,
+    TOOLBAR_TOOLS,
+    TOOLBAR_SPELLING,
+    TOOLBAR_HELP,
+    TOOLBAR_MENU_COUNT
+} ToolbarMenu;
+
 typedef struct {
     GtkApplication *application;
     GtkWidget *window;
@@ -27,6 +38,9 @@ typedef struct {
     GtkLabel *language_label;
     GtkComboBoxText *scheme_picker;
     GtkWidget *toolbar;
+    GtkWidget *toolbar_buttons[TOOLBAR_MENU_COUNT];
+    GtkWidget *toolbar_separators[TOOLBAR_MENU_COUNT];
+    GtkWidget *toolbar_picker_separator;
     GtkWidget *status;
     GtkLabel *document_status;
     GtkLabel *language_status;
@@ -34,6 +48,9 @@ typedef struct {
     GtkCssProvider *css;
     GtkCssProvider *zoom_css;
     guint festive_clock;
+    GKeyFile *festive_config;
+    FestiveTheme festive_test_mode;
+    gboolean festive_testing; /* Set only by --festivetesting in this process. */
     int zoom_index;
     double zoom_scroll;
     GtkSourceLanguageManager *languages;

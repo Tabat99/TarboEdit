@@ -423,7 +423,8 @@ static void activate_action(GSimpleAction *action, GVariant *parameter, gpointer
     } else if (g_str_equal(name, "additional-licensing")) {
         show_additional_licensing_dialog(window(editor));
     } else if (g_str_equal(name, "about")) {
-        show_about_dialog(window(editor), festive_enabled(preferences_key_file(editor->preferences)));
+        show_about_dialog(window(editor), festive_current_theme(editor->festive_config,
+            preferences_key_file(editor->preferences), editor->festive_test_mode));
     } else if (g_str_equal(name, "edit-profiles")) {
         if (!editor->generated_profiles)
             editor_show_error(editor, "Could not start the profile editor", TARBOEDIT_NAME " needs a writable temporary directory to load profiles.");
@@ -798,6 +799,8 @@ static void build_window(Editor *editor)
     appearance_init_window(editor);
     g_autoptr(GMenu) view = build_view_menu(editor);
     register_shortcut(editor, "win.show-toolbar", "<Primary><Shift>F11");
+    if (editor->festive_testing)
+        register_shortcut(editor, "win.festive-test", "<Primary><Shift><Alt>F7");
     register_shortcut(editor, "win.zoom-level(100)", "<Primary>0");
     appearance_attach_window_zoom(editor);
     g_autoptr(GMenu) endings = g_menu_new();
@@ -859,20 +862,23 @@ static void build_window(Editor *editor)
     g_autoptr(GMenu) spelling_menu = spell_check_menu(editor);
     register_shortcut(editor, "win.spell-enabled", "F10");
     register_shortcut(editor, "win.spell-manage", "<Primary>F10");
-    GtkWidget *menu_buttons[] = {
-        build_file_button(editor),
-        build_edit_button(editor, G_MENU_MODEL(operations), G_MENU_MODEL(endings),
-                          G_MENU_MODEL(sorting), G_MENU_MODEL(folding)),
-        toolbar_menu_button("View", G_MENU_MODEL(view)),
-        toolbar_menu_button("Languages", G_MENU_MODEL(languages)),
-        build_tools_button(editor),
-        toolbar_menu_button("Spelling", G_MENU_MODEL(spelling_menu)),
-        toolbar_menu_button("Help", G_MENU_MODEL(help)),
+    GtkWidget *menu_buttons[TOOLBAR_MENU_COUNT] = {
+        [TOOLBAR_FILE] = build_file_button(editor),
+        [TOOLBAR_EDIT] = build_edit_button(editor, G_MENU_MODEL(operations), G_MENU_MODEL(endings),
+                                           G_MENU_MODEL(sorting), G_MENU_MODEL(folding)),
+        [TOOLBAR_VIEW] = toolbar_menu_button("View", G_MENU_MODEL(view)),
+        [TOOLBAR_LANGUAGES] = toolbar_menu_button("Languages", G_MENU_MODEL(languages)),
+        [TOOLBAR_TOOLS] = build_tools_button(editor),
+        [TOOLBAR_SPELLING] = toolbar_menu_button("Spelling", G_MENU_MODEL(spelling_menu)),
+        [TOOLBAR_HELP] = toolbar_menu_button("Help", G_MENU_MODEL(help)),
     };
     for (guint i = 0; i < G_N_ELEMENTS(menu_buttons); ++i) {
-        if (i > 0)
-            gtk_box_pack_start(GTK_BOX(editor->toolbar), gtk_separator_new(GTK_ORIENTATION_VERTICAL),
+        editor->toolbar_buttons[i] = menu_buttons[i];
+        if (i > 0) {
+            editor->toolbar_separators[i] = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+            gtk_box_pack_start(GTK_BOX(editor->toolbar), editor->toolbar_separators[i],
                                FALSE, FALSE, 2);
+        }
         gtk_box_pack_start(GTK_BOX(editor->toolbar), menu_buttons[i], FALSE, FALSE, 0);
     }
     editor->language_picker = GTK_MENU_BUTTON(gtk_menu_button_new());
@@ -894,7 +900,8 @@ static void build_window(Editor *editor)
     atk_object_set_name(gtk_widget_get_accessible(GTK_WIDGET(editor->language_picker)), "Language profile");
     atk_object_set_name(gtk_widget_get_accessible(GTK_WIDGET(editor->scheme_picker)), "Syntax colour scheme");
     gtk_box_pack_end(GTK_BOX(editor->toolbar), GTK_WIDGET(editor->scheme_picker), FALSE, FALSE, 0);
-    gtk_box_pack_end(GTK_BOX(editor->toolbar), gtk_separator_new(GTK_ORIENTATION_VERTICAL),
+    editor->toolbar_picker_separator = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
+    gtk_box_pack_end(GTK_BOX(editor->toolbar), editor->toolbar_picker_separator,
                      FALSE, FALSE, 2);
     gtk_box_pack_end(GTK_BOX(editor->toolbar), GTK_WIDGET(editor->language_picker), FALSE, FALSE, 0);
 
@@ -1028,6 +1035,7 @@ int main(int argc, char **argv)
     if (g_key_file_get_boolean(preferences_key_file(editor.preferences), "General", "AllowMultipleInstances", NULL))
         flags |= G_APPLICATION_NON_UNIQUE;
     editor.application = gtk_application_new("org.tarboedit.TarboEdit", flags);
+    festive_register_testing_option(G_APPLICATION(editor.application), &editor.festive_testing);
     g_signal_connect(editor.application, "activate", G_CALLBACK(application_activate), &editor);
     g_signal_connect(editor.application, "open", G_CALLBACK(application_open), &editor);
     int result = g_application_run(G_APPLICATION(editor.application), argc, argv);

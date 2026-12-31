@@ -1,146 +1,84 @@
 /* Optional seasonal decoration. All artwork is drawn with Cairo. */
 #include "festive.h"
-
-#define GROUP "Appearance"
-#define DEFAULT_START_MONTH 12
-#define DEFAULT_START_DAY 12
-#define DEFAULT_STOP_MONTH 1
-#define DEFAULT_STOP_DAY 12
+#include "festive-art.h"
 #define FRAME_MS 40
 /* The taller Windows title bar can accommodate a slightly larger snowman. */
 #ifdef G_OS_WIN32
-#define SNOWMAN_MAX_SCALE 1.2
-#define SNOWMAN_HALF_WIDTH 18
-#define PINES_HALF_WIDTH 27
+#define FESTIVE_MAX_SCALE 1.2
+#define PRIMARY_HALF_WIDTH 18
+#define SECONDARY_HALF_WIDTH 27
 #else
-#define SNOWMAN_MAX_SCALE 1.0
-#define SNOWMAN_HALF_WIDTH 15
-#define PINES_HALF_WIDTH 22
+#define FESTIVE_MAX_SCALE 1.0
+#define PRIMARY_HALF_WIDTH 15
+#define SECONDARY_HALF_WIDTH 22
 #endif
 #define DECORATION_EDGE_GAP 12
 #define DECORATION_CONTENT_GAP 6
 
-static int date_value(GKeyFile *prefs, const char *key, int fallback)
-{
-    g_autoptr(GError) error = NULL;
-    int value = g_key_file_get_integer(prefs, GROUP, key, &error);
-    return error ? fallback : value;
-}
-
-static gboolean valid_date(int month, int day)
-{
-    return month >= 1 && month <= 12 && day >= 1 && day <= 31 &&
-           g_date_valid_dmy((GDateDay)day, (GDateMonth)month, 2000);
-}
-
-gboolean festive_season_on(GKeyFile *prefs, int month, int day)
-{
-    int start_month = date_value(prefs, "FestiveStartMonth", DEFAULT_START_MONTH);
-    int start_day = date_value(prefs, "FestiveStartDay", DEFAULT_START_DAY);
-    int stop_month = date_value(prefs, "FestiveStopMonth", DEFAULT_STOP_MONTH);
-    int stop_day = date_value(prefs, "FestiveStopDay", DEFAULT_STOP_DAY);
-    if (!valid_date(start_month, start_day)) {
-        start_month = DEFAULT_START_MONTH;
-        start_day = DEFAULT_START_DAY;
-    }
-    if (!valid_date(stop_month, stop_day)) {
-        stop_month = DEFAULT_STOP_MONTH;
-        stop_day = DEFAULT_STOP_DAY;
-    }
-    int start = start_month * 100 + start_day, stop = stop_month * 100 + stop_day;
-    int today = month * 100 + day;
-    return start <= stop ? today >= start && today <= stop : today >= start || today <= stop;
-}
-
-gboolean festive_enabled_on(GKeyFile *prefs, int month, int day)
-{
-    g_autoptr(GError) error = NULL;
-    gboolean enabled = g_key_file_get_boolean(prefs, GROUP, "Festive", &error);
-    return error ? festive_season_on(prefs, month, day) : enabled;
-}
-
-gboolean festive_enabled(GKeyFile *prefs)
-{
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    return now && festive_enabled_on(prefs, g_date_time_get_month(now),
-                                      g_date_time_get_day_of_month(now));
-}
-
-void festive_set_enabled(GKeyFile *prefs, gboolean enabled)
-{
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    /* Choosing the seasonal default again returns to automatic scheduling. */
-    if (now && enabled == festive_season_on(prefs, g_date_time_get_month(now),
-                                            g_date_time_get_day_of_month(now)))
-        g_key_file_remove_key(prefs, GROUP, "Festive", NULL);
-    else
-        g_key_file_set_boolean(prefs, GROUP, "Festive", enabled);
-}
-
 typedef struct {
     GtkWidget *header;
-    gboolean enabled;
+    FestiveTheme theme;
     guint timer;
     gint64 start;
-    int snowman_x, pines_x;
-} Snow;
+    int first_x, second_x;
+} FestiveAnimation;
 
-static void stop_snow(Snow *snow)
+static void stop_animation(FestiveAnimation *animation)
 {
-    if (snow->timer) {
-        g_source_remove(snow->timer);
-        snow->timer = 0;
+    if (animation->timer) {
+        g_source_remove(animation->timer);
+        animation->timer = 0;
     }
 }
 
-static gboolean snow_visible(Snow *snow)
+static gboolean animation_visible(FestiveAnimation *animation)
 {
-    if (!snow->enabled || !gtk_widget_get_mapped(snow->header))
+    if (animation->theme == FESTIVE_OFF || !gtk_widget_get_mapped(animation->header))
         return FALSE;
-    GtkWidget *window = gtk_widget_get_toplevel(snow->header);
+    GtkWidget *window = gtk_widget_get_toplevel(animation->header);
     GdkWindow *surface = gtk_widget_get_window(window);
     return surface && !(gdk_window_get_state(surface) & GDK_WINDOW_STATE_ICONIFIED);
 }
 
-static gboolean snow_frame(gpointer data)
+static gboolean animation_frame(gpointer data)
 {
-    Snow *snow = data;
-    if (!snow_visible(snow)) {
-        snow->timer = 0;
+    FestiveAnimation *animation = data;
+    if (!animation_visible(animation)) {
+        animation->timer = 0;
         return G_SOURCE_REMOVE;
     }
-    gtk_widget_queue_draw(snow->header);
+    gtk_widget_queue_draw(animation->header);
     return G_SOURCE_CONTINUE;
 }
 
-static void sync_snow(Snow *snow)
+static void sync_animation(FestiveAnimation *animation)
 {
-    if (snow_visible(snow)) {
-        if (!snow->timer) {
-            snow->start = g_get_monotonic_time();
-            snow->timer = g_timeout_add(FRAME_MS, snow_frame, snow);
+    if (animation_visible(animation)) {
+        if (!animation->timer) {
+            animation->start = g_get_monotonic_time();
+            animation->timer = g_timeout_add(FRAME_MS, animation_frame, animation);
         }
     } else {
-        stop_snow(snow);
+        stop_animation(animation);
     }
 }
 
 static void header_mapped(GtkWidget *widget, gpointer data)
 {
     (void)widget;
-    sync_snow(data);
+    sync_animation(data);
 }
 
 static void header_unmapped(GtkWidget *widget, gpointer data)
 {
     (void)widget;
-    stop_snow(data);
+    stop_animation(data);
 }
 
 static void header_destroyed(GtkWidget *widget, gpointer data)
 {
-    Snow *snow = data;
-    snow->enabled = FALSE;
+    FestiveAnimation *animation = data;
+    animation->theme = FESTIVE_OFF;
     header_unmapped(widget, data);
 }
 
@@ -149,17 +87,17 @@ static gboolean window_state_changed(GtkWidget *window, GdkEventWindowState *eve
     (void)window;
     (void)event;
     GtkWidget *header = data;
-    Snow *snow = g_object_get_data(G_OBJECT(header), "tarbo-festive-snow");
-    if (snow)
-        sync_snow(snow);
+    FestiveAnimation *animation = g_object_get_data(G_OBJECT(header), "tarbo-festive-animation");
+    if (animation)
+        sync_animation(animation);
     return GDK_EVENT_PROPAGATE;
 }
 
-static void snow_free(gpointer data)
+static void animation_free(gpointer data)
 {
-    Snow *snow = data;
-    stop_snow(snow);
-    g_free(snow);
+    FestiveAnimation *animation = data;
+    stop_animation(animation);
+    g_free(animation);
 }
 
 /* Exclude actual title and button allocations from the flake pass, including
@@ -168,9 +106,10 @@ typedef struct {
     GtkWidget *header;
     cairo_t *cr;
     int width, height;
-    cairo_region_t *snowman_slots, *pines_slots;
+    cairo_region_t *first_slots, *second_slots;
     int title_left, title_right;
-} SnowClip;
+    int secondary_half_width;
+} FestiveClip;
 
 static void reserve_content(cairo_region_t *slots, int x, int width, int half_width)
 {
@@ -183,7 +122,7 @@ static void reserve_content(cairo_region_t *slots, int x, int width, int half_wi
 
 static void protect_content(GtkWidget *child, gpointer data)
 {
-    SnowClip *clip = data;
+    FestiveClip *clip = data;
     if (!gtk_widget_get_mapped(child))
         return;
     if (GTK_IS_BUTTON(child) || GTK_IS_LABEL(child)) {
@@ -196,8 +135,8 @@ static void protect_content(GtkWidget *child, gpointer data)
             clip->title_left = MIN(clip->title_left, CLAMP(x, 0, clip->width));
             clip->title_right = MAX(clip->title_right, CLAMP(x + width, 0, clip->width));
         }
-        reserve_content(clip->snowman_slots, x, width, SNOWMAN_HALF_WIDTH);
-        reserve_content(clip->pines_slots, x, width, PINES_HALF_WIDTH);
+        reserve_content(clip->first_slots, x, width, PRIMARY_HALF_WIDTH);
+        reserve_content(clip->second_slots, x, width, clip->secondary_half_width);
         cairo_rectangle(clip->cr, 0, 0, clip->width, clip->height);
         cairo_rectangle(clip->cr, x - 1, y - 1, width + 2,
                         gtk_widget_get_allocated_height(child) + 2);
@@ -243,52 +182,52 @@ static cairo_region_t *decoration_slots(int w, int h, int half_width)
 }
 
 /* Prefer a pair of positions on opposite sides of the actual title. If
- * neither pairing fits, retain just the snowman as in the original design. */
-static void place_decorations(Snow *snow, SnowClip *clip)
+ * neither pairing fits, retain just the primary decoration. */
+static void place_decorations(FestiveAnimation *animation, FestiveClip *clip)
 {
-    if (!clip->snowman_slots || !clip->pines_slots ||
+    if (!clip->first_slots || !clip->second_slots ||
         clip->title_left >= clip->title_right) {
-        snow->snowman_x = choose_decoration_x(clip->snowman_slots, snow->snowman_x);
-        snow->pines_x = 0;
+        animation->first_x = choose_decoration_x(clip->first_slots, animation->first_x);
+        animation->second_x = 0;
         return;
     }
 
     /* Avoid extra region work during animation while both positions remain valid. */
-    if (snow->snowman_x && snow->pines_x &&
-        cairo_region_contains_point(clip->snowman_slots, snow->snowman_x, 0) &&
-        cairo_region_contains_point(clip->pines_slots, snow->pines_x, 0) &&
-        ((snow->snowman_x < clip->title_left && snow->pines_x >= clip->title_right) ||
-         (snow->pines_x < clip->title_left && snow->snowman_x >= clip->title_right)))
+    if (animation->first_x && animation->second_x &&
+        cairo_region_contains_point(clip->first_slots, animation->first_x, 0) &&
+        cairo_region_contains_point(clip->second_slots, animation->second_x, 0) &&
+        ((animation->first_x < clip->title_left && animation->second_x >= clip->title_right) ||
+         (animation->second_x < clip->title_left && animation->first_x >= clip->title_right)))
         return;
 
     cairo_rectangle_int_t left = {0, 0, clip->title_left, 1};
     cairo_rectangle_int_t right = {clip->title_right, 0, clip->width - clip->title_right, 1};
     cairo_rectangle_int_t middle = {clip->title_left, 0, clip->title_right - clip->title_left, 1};
-    cairo_region_t *left_pines = cairo_region_copy(clip->pines_slots);
-    cairo_region_t *right_pines = cairo_region_copy(clip->pines_slots);
-    cairo_region_intersect_rectangle(left_pines, &left);
-    cairo_region_intersect_rectangle(right_pines, &right);
+    cairo_region_t *left_secondary = cairo_region_copy(clip->second_slots);
+    cairo_region_t *right_secondary = cairo_region_copy(clip->second_slots);
+    cairo_region_intersect_rectangle(left_secondary, &left);
+    cairo_region_intersect_rectangle(right_secondary, &right);
 
-    cairo_region_t *paired = cairo_region_copy(clip->snowman_slots);
+    cairo_region_t *paired = cairo_region_copy(clip->first_slots);
     cairo_region_subtract_rectangle(paired, &middle);
-    if (cairo_region_is_empty(right_pines))
+    if (cairo_region_is_empty(right_secondary))
         cairo_region_subtract_rectangle(paired, &left);
-    if (cairo_region_is_empty(left_pines))
+    if (cairo_region_is_empty(left_secondary))
         cairo_region_subtract_rectangle(paired, &right);
 
-    int x = choose_decoration_x(paired, snow->snowman_x);
-    snow->pines_x = x ? choose_decoration_x(x < clip->title_left ? right_pines : left_pines,
-                                          snow->pines_x) : 0;
-    snow->snowman_x = x ? x : choose_decoration_x(clip->snowman_slots, snow->snowman_x);
+    int x = choose_decoration_x(paired, animation->first_x);
+    animation->second_x = x ? choose_decoration_x(x < clip->title_left ? right_secondary : left_secondary,
+                                          animation->second_x) : 0;
+    animation->first_x = x ? x : choose_decoration_x(clip->first_slots, animation->first_x);
 
     cairo_region_destroy(paired);
-    cairo_region_destroy(left_pines);
-    cairo_region_destroy(right_pines);
+    cairo_region_destroy(left_secondary);
+    cairo_region_destroy(right_secondary);
 }
 
 static void draw_snowman(cairo_t *cr, int x, int h)
 {
-    double scale = MIN(SNOWMAN_MAX_SCALE, (h - 5.0) / 25.0);
+    double scale = MIN(FESTIVE_MAX_SCALE, (h - 5.0) / 25.0);
     cairo_save(cr);
     cairo_translate(cr, x, h - 2);
     cairo_scale(cr, scale, scale);
@@ -381,7 +320,7 @@ static void draw_pine(cairo_t *cr, double x, double size)
 
 static void draw_pines(cairo_t *cr, int x, int h)
 {
-    double scale = MIN(SNOWMAN_MAX_SCALE, (h - 5.0) / 25.0);
+    double scale = MIN(FESTIVE_MAX_SCALE, (h - 5.0) / 25.0);
     cairo_save(cr);
     cairo_translate(cr, x, h - 2);
     cairo_scale(cr, scale, scale);
@@ -391,11 +330,11 @@ static void draw_pines(cairo_t *cr, int x, int h)
     cairo_restore(cr);
 }
 
-/* Small deterministic drifts; only decoration placement uses randomness. */
-static gboolean draw_snow(GtkWidget *header, cairo_t *cr, gpointer data)
+/* Paint the active theme using the shared protected title-bar layout. */
+static gboolean draw_festive(GtkWidget *header, cairo_t *cr, gpointer data)
 {
-    Snow *snow = data;
-    if (!snow->enabled)
+    FestiveAnimation *animation = data;
+    if (animation->theme == FESTIVE_OFF)
         return GDK_EVENT_PROPAGATE;
     int w = gtk_widget_get_allocated_width(header), h = gtk_widget_get_allocated_height(header);
     if (w < 2 || h < 8)
@@ -407,35 +346,45 @@ static gboolean draw_snow(GtkWidget *header, cairo_t *cr, gpointer data)
     cairo_save(cr);
     cairo_rectangle(cr, 0, 0, w, h);
     cairo_clip(cr);
-    /* Soft, uneven settled snow, just a few pixels deep. */
-    cairo_move_to(cr, 0, h - 2);
-    int x = 0;
-    for (int i = 0; x < w; ++i) {
-        int length = 15 + (i * 13 % 21);
-        double top = h - 2.0 - (i * 7 % 5) * 0.6;
-        cairo_curve_to(cr, x + length * 0.25, top - 0.8,
-                       x + length * 0.7, top - 0.6, x + length, h - 2.0);
-        x += length;
+    if (animation->theme == FESTIVE_CHRISTMAS) {
+        /* Soft, uneven settled snow, just a few pixels deep. */
+        cairo_move_to(cr, 0, h - 2);
+        int x = 0;
+        for (int i = 0; x < w; ++i) {
+            int length = 15 + (i * 13 % 21);
+            double top = h - 2.0 - (i * 7 % 5) * 0.6;
+            cairo_curve_to(cr, x + length * 0.25, top - 0.8,
+                           x + length * 0.7, top - 0.6, x + length, h - 2.0);
+            x += length;
+        }
+        cairo_line_to(cr, w + 24, h);
+        cairo_line_to(cr, 0, h);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, 0.97, 0.99, 1.0, 0.93);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.44, 0.61, 0.75, light ? 0.7 : 0.35);
+        cairo_set_line_width(cr, 0.65);
+        cairo_stroke(cr);
     }
-    cairo_line_to(cr, w + 24, h);
-    cairo_line_to(cr, 0, h);
-    cairo_close_path(cr);
-    cairo_set_source_rgba(cr, 0.97, 0.99, 1.0, 0.93);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.44, 0.61, 0.75, light ? 0.7 : 0.35);
-    cairo_set_line_width(cr, 0.65);
-    cairo_stroke(cr);
 
-    SnowClip clip = {header, cr, w, h,
-        decoration_slots(w, h, SNOWMAN_HALF_WIDTH), decoration_slots(w, h, PINES_HALF_WIDTH),
-        w, 0};
+    int secondary_half_width = MAX(SECONDARY_HALF_WIDTH,
+        festive_art_secondary_half_width(animation->theme, h, FESTIVE_MAX_SCALE));
+    FestiveClip clip = {header, cr, w, h,
+        decoration_slots(w, h, PRIMARY_HALF_WIDTH), decoration_slots(w, h, secondary_half_width),
+        w, 0, secondary_half_width};
     gtk_container_forall(GTK_CONTAINER(header), protect_content, &clip);
-    place_decorations(snow, &clip);
-    if (clip.snowman_slots)
-        cairo_region_destroy(clip.snowman_slots);
-    if (clip.pines_slots)
-        cairo_region_destroy(clip.pines_slots);
-    guint64 ms = snow->start ? (guint64)((g_get_monotonic_time() - snow->start) / 1000) : 0;
+    place_decorations(animation, &clip);
+    if (clip.first_slots)
+        cairo_region_destroy(clip.first_slots);
+    if (clip.second_slots)
+        cairo_region_destroy(clip.second_slots);
+    guint64 ms = animation->start ? (guint64)((g_get_monotonic_time() - animation->start) / 1000) : 0;
+    if (animation->theme != FESTIVE_CHRISTMAS) {
+        festive_art_draw(cr, animation->theme, w, h, animation->first_x, animation->second_x,
+                         FESTIVE_MAX_SCALE, ms, light);
+        cairo_restore(cr);
+        return GDK_EVENT_PROPAGATE;
+    }
     int count = CLAMP(w / 30, 5, 64);
     guint64 span = (guint64)(h + 8) * 10;
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -461,34 +410,37 @@ static gboolean draw_snow(GtkWidget *header, cairo_t *cr, gpointer data)
             cairo_stroke(cr);
         }
     }
-    if (snow->snowman_x)
-        draw_snowman(cr, snow->snowman_x, h);
-    if (snow->pines_x)
-        draw_pines(cr, snow->pines_x, h);
+    if (animation->first_x)
+        draw_snowman(cr, animation->first_x, h);
+    if (animation->second_x)
+        draw_pines(cr, animation->second_x, h);
     cairo_restore(cr);
     return GDK_EVENT_PROPAGATE;
 }
 
-void festive_header_set(GtkWidget *header, gboolean enabled)
+void festive_header_set(GtkWidget *header, FestiveTheme theme)
 {
-    Snow *snow = g_object_get_data(G_OBJECT(header), "tarbo-festive-snow");
-    if (!snow) {
-        if (!enabled)
+    if (theme <= FESTIVE_AUTOMATIC || theme >= FESTIVE_THEME_COUNT)
+        theme = FESTIVE_OFF;
+    FestiveAnimation *animation = g_object_get_data(G_OBJECT(header), "tarbo-festive-animation");
+    if (!animation) {
+        if (theme == FESTIVE_OFF)
             return;
-        snow = g_new0(Snow, 1);
-        snow->header = header;
-        g_object_set_data_full(G_OBJECT(header), "tarbo-festive-snow", snow, snow_free);
-        g_signal_connect_after(header, "draw", G_CALLBACK(draw_snow), snow);
-        g_signal_connect_after(header, "map", G_CALLBACK(header_mapped), snow);
-        g_signal_connect(header, "unmap", G_CALLBACK(header_unmapped), snow);
-        g_signal_connect(header, "destroy", G_CALLBACK(header_destroyed), snow);
+        animation = g_new0(FestiveAnimation, 1);
+        animation->header = header;
+        g_object_set_data_full(G_OBJECT(header), "tarbo-festive-animation", animation, animation_free);
+        g_signal_connect_after(header, "draw", G_CALLBACK(draw_festive), animation);
+        g_signal_connect_after(header, "map", G_CALLBACK(header_mapped), animation);
+        g_signal_connect(header, "unmap", G_CALLBACK(header_unmapped), animation);
+        g_signal_connect(header, "destroy", G_CALLBACK(header_destroyed), animation);
         GtkWidget *window = gtk_widget_get_toplevel(header);
         g_signal_connect_object(window, "window-state-event", G_CALLBACK(window_state_changed), header, 0);
     }
-    if (snow->enabled != enabled) {
-        snow->enabled = enabled;
-        snow->snowman_x = snow->pines_x = 0;
-        sync_snow(snow);
+    if (animation->theme != theme) {
+        animation->theme = theme;
+        animation->start = g_get_monotonic_time();
+        animation->first_x = animation->second_x = 0;
+        sync_animation(animation);
         gtk_widget_queue_draw(header);
     }
 }
@@ -542,8 +494,17 @@ static gboolean draw_hat(GtkWidget *widget, cairo_t *cr, gpointer data)
     return GDK_EVENT_PROPAGATE;
 }
 
-GtkWidget *festive_cat_overlay(GtkWidget *cat)
+static gboolean draw_cat_accessory(GtkWidget *widget, cairo_t *cr, gpointer data)
 {
+    (void)widget;
+    festive_art_cat(cr, (FestiveTheme)GPOINTER_TO_INT(data));
+    return GDK_EVENT_PROPAGATE;
+}
+
+GtkWidget *festive_cat_overlay(GtkWidget *cat, FestiveTheme theme)
+{
+    if (theme != FESTIVE_CHRISTMAS && theme != FESTIVE_HALLOWEEN && theme != FESTIVE_EASTER)
+        return cat;
     GtkWidget *overlay = gtk_overlay_new();
     gtk_widget_set_margin_top(cat, 15);
     gtk_container_add(GTK_CONTAINER(overlay), cat);
@@ -552,6 +513,9 @@ GtkWidget *festive_cat_overlay(GtkWidget *cat)
     gtk_widget_set_valign(hat, GTK_ALIGN_FILL);
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), hat);
     gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), hat, TRUE);
-    g_signal_connect_after(hat, "draw", G_CALLBACK(draw_hat), NULL);
+    if (theme == FESTIVE_CHRISTMAS)
+        g_signal_connect_after(hat, "draw", G_CALLBACK(draw_hat), NULL);
+    else
+        g_signal_connect_after(hat, "draw", G_CALLBACK(draw_cat_accessory), GINT_TO_POINTER(theme));
     return overlay;
 }

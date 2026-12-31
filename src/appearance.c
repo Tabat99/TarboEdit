@@ -695,12 +695,82 @@ static void apply_chrome(Editor *editor, gboolean dark)
 static gboolean refresh_festive(gpointer data)
 {
     Editor *editor = data;
-    gboolean enabled = festive_enabled(preferences_key_file(editor->preferences));
-    festive_header_set(GTK_WIDGET(editor->header), enabled);
-    GAction *action = g_action_map_lookup_action(G_ACTION_MAP(editor->window), "festive");
-    if (action)
-        g_simple_action_set_state(G_SIMPLE_ACTION(action), g_variant_new_boolean(enabled));
+    FestiveTheme theme = festive_current_theme(editor->festive_config,
+        preferences_key_file(editor->preferences), editor->festive_test_mode);
+    festive_header_set(GTK_WIDGET(editor->header), theme);
     return G_SOURCE_CONTINUE;
+}
+
+/* A test selection affects this window only and never writes preferences. */
+static void festive_test_dialog(GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    (void)action;
+    (void)parameter;
+    Editor *editor = data;
+    if (!editor->festive_testing)
+        return;
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Festive Test Mode", window(editor),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Apply", GTK_RESPONSE_ACCEPT, NULL);
+    style_dialog(dialog);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 12);
+    gtk_box_set_spacing(GTK_BOX(content), 8);
+    GtkWidget *label = gtk_label_new("Select a festive theme to preview:");
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_box_pack_start(GTK_BOX(content), label, FALSE, FALSE, 0);
+    GtkWidget *picker = gtk_combo_box_text_new();
+    for (int i = 0; i < FESTIVE_THEME_COUNT; ++i) {
+        FestiveTheme theme = (FestiveTheme)i;
+        if (!festive_theme_available(editor->festive_config, theme))
+            continue;
+        g_autofree char *name = festive_theme_name(editor->festive_config, theme);
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(picker), festive_theme_id(theme),
+            theme == FESTIVE_AUTOMATIC ? "Automatic (end test mode)" : name);
+    }
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(picker), festive_theme_id(editor->festive_test_mode));
+    gtk_box_pack_start(GTK_BOX(content), picker, FALSE, FALSE, 0);
+    GtkWidget *notice = gtk_label_new("Test mode applies to this session only.");
+    gtk_label_set_xalign(GTK_LABEL(notice), 0);
+    gtk_box_pack_start(GTK_BOX(content), notice, FALSE, FALSE, 0);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(dialog);
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        editor->festive_test_mode = festive_theme_from_id(gtk_combo_box_get_active_id(GTK_COMBO_BOX(picker)));
+        refresh_festive(editor);
+    }
+    gtk_widget_destroy(dialog);
+}
+
+/* Keep toolbar controls and their separators hidden even if show_all is used. */
+static void set_toolbar_control_visible(GtkWidget *widget, gboolean visible)
+{
+    gtk_widget_set_no_show_all(widget, !visible);
+    gtk_widget_set_visible(widget, visible);
+}
+
+static void apply_toolbar_visibility(Editor *editor)
+{
+    const struct {
+        ToolbarMenu menu;
+        const char *key;
+    } menus[] = {
+        {TOOLBAR_EDIT, "ShowEditMenu"},
+        {TOOLBAR_LANGUAGES, "ShowLanguagesMenu"},
+        {TOOLBAR_TOOLS, "ShowToolsMenu"},
+        {TOOLBAR_SPELLING, "ShowSpellingMenu"},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(menus); ++i) {
+        gboolean visible = preference_enabled(editor, menus[i].key, TRUE);
+        set_toolbar_control_visible(editor->toolbar_buttons[menus[i].menu], visible);
+        set_toolbar_control_visible(editor->toolbar_separators[menus[i].menu], visible);
+    }
+
+    gboolean languages = preference_enabled(editor, "ShowLanguagesMenu", TRUE);
+    gboolean appearance = preference_enabled(editor, "ShowAppearancePicker", TRUE);
+    set_toolbar_control_visible(GTK_WIDGET(editor->language_picker), languages);
+    set_toolbar_control_visible(GTK_WIDGET(editor->scheme_picker), appearance);
+    set_toolbar_control_visible(editor->toolbar_picker_separator, languages && appearance);
 }
 
 /*
@@ -722,6 +792,7 @@ void apply_appearance(Editor *editor)
         TARBOEDIT_WINDOW_TITLE " (Ctrl+Shift+F11 to show menu)";
     gtk_header_bar_set_title(editor->header, title);
     gtk_window_set_title(window(editor), title);
+    apply_toolbar_visibility(editor);
     gtk_widget_set_visible(editor->toolbar, show_toolbar);
     gtk_widget_set_visible(editor->status, preference_enabled(editor, "Status", TRUE));
     for (int i = 0; i < gtk_notebook_get_n_pages(editor->notebook); ++i) {
@@ -741,6 +812,11 @@ static const struct {
     {"show-toolbar", "Show Toolbar", "Toolbar", TRUE},
     {"show-status", "Show Status Bar", "Status", TRUE},
     {"show-line-numbers", "Show Line Numbers", "LineNumbers", TRUE},
+    {"show-edit-menu", "Show Edit", "ShowEditMenu", TRUE},
+    {"show-languages-menu", "Show Languages", "ShowLanguagesMenu", TRUE},
+    {"show-tools-menu", "Show Tools", "ShowToolsMenu", TRUE},
+    {"show-spelling-menu", "Show Spelling", "ShowSpellingMenu", TRUE},
+    {"show-appearance-picker", "Show Appearance", "ShowAppearancePicker", TRUE},
 };
 
 static const struct {
@@ -784,7 +860,12 @@ static void change_view_setting(GSimpleAction *action, GVariant *value, gpointer
         g_key_file_set_boolean(preferences_key_file(editor->preferences), "Appearance", "Dark",
                                g_str_equal(g_variant_get_string(value, NULL), "dark"));
     } else if (g_str_equal(name, "festive")) {
+        editor->festive_test_mode = FESTIVE_AUTOMATIC;
         festive_set_enabled(preferences_key_file(editor->preferences), g_variant_get_boolean(value));
+        g_simple_action_set_state(action, value);
+        refresh_festive(editor);
+        editor_save_preferences(editor);
+        return;
     } else if (g_str_equal(name, "editor-font")) {
         gboolean use_mode7 = g_str_equal(g_variant_get_string(value, NULL), "mode7");
         if (use_mode7 && !load_mode7(editor)) {
@@ -1124,9 +1205,15 @@ GMenu *build_view_menu(Editor *editor)
     g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(colour));
     add_view_choice(header, "Title Bar Background…", "win.header-colour", "HeaderBackground");
     add_view_choice(header, "Title Bar Text and Icons…", "win.header-colour", "HeaderForeground");
-    add_view_action(editor, "festive", NULL,
-        g_variant_new_boolean(festive_enabled(preferences_key_file(editor->preferences))));
+    add_view_action(editor, "festive", NULL, g_variant_new_boolean(
+        festive_preference_enabled(preferences_key_file(editor->preferences))));
     g_menu_append(header, "Festive", "win.festive");
+
+    if (editor->festive_testing) {
+        g_autoptr(GSimpleAction) festive_test = g_simple_action_new("festive-test", NULL);
+        g_signal_connect(festive_test, "activate", G_CALLBACK(festive_test_dialog), editor);
+        g_action_map_add_action(G_ACTION_MAP(editor->window), G_ACTION(festive_test));
+    }
     g_menu_append_section(menu, NULL, G_MENU_MODEL(header));
     g_menu_append_section(menu, NULL, G_MENU_MODEL(visibility));
     return menu;
@@ -1139,6 +1226,8 @@ void appearance_init_window(Editor *editor)
     gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(editor->window),
         GTK_STYLE_PROVIDER(editor->css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
+    editor->festive_config = festive_config_load();
+    editor->festive_test_mode = FESTIVE_AUTOMATIC;
     editor->festive_clock = g_timeout_add_seconds(60, refresh_festive, editor);
     editor->zoom_index = ZOOM_DEFAULT;
     editor->zoom_css = gtk_css_provider_new();
@@ -1178,6 +1267,8 @@ void appearance_clear_window(Editor *editor, GtkWidget *widget)
         g_source_remove(editor->festive_clock);
         editor->festive_clock = 0;
     }
+    g_clear_pointer(&editor->festive_config, g_key_file_unref);
+    editor->festive_test_mode = FESTIVE_AUTOMATIC;
     gtk_style_context_remove_provider_for_screen(gtk_widget_get_screen(widget), GTK_STYLE_PROVIDER(editor->css));
     gtk_style_context_remove_provider_for_screen(gtk_widget_get_screen(widget), GTK_STYLE_PROVIDER(editor->zoom_css));
     g_clear_object(&editor->zoom_css);
